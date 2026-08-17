@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-17
+goal: Create an interactive playground experience where users see generated code
+  update in real-time

@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-08-17
+goal: Enable world-class AI code generation that handles complex schemas,
+  relationships, and edge cases that regex cannot
