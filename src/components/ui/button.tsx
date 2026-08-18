@@ -11,8 +11,8 @@ import {
 } from "react";
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "outline" | "ghost";
-  size?: "sm" | "md" | "lg";
+  variant?: "primary" | "secondary" | "outline" | "ghost" | "destructive";
+  size?: "sm" | "md" | "lg" | "icon";
   asChild?: boolean;
 }
 
@@ -26,11 +26,14 @@ const buttonClasses = (variant: string, size: string, className?: string) =>
       "border border-border bg-transparent hover:bg-muted":
         variant === "outline",
       "bg-transparent hover:bg-muted": variant === "ghost",
+      "bg-destructive text-destructive-foreground hover:bg-destructive/90":
+        variant === "destructive",
     },
     {
       "h-9 px-4 text-sm": size === "sm",
       "h-11 px-6 text-sm": size === "md",
       "h-14 px-8 text-base": size === "lg",
+      "h-9 w-9 p-0": size === "icon",
     },
     className,
   );
