@@ -1,47 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getKernel } from "@/lib/kernels";
+import Stripe from "stripe";
 
-export async function POST(request: NextRequest) {
-  try {
-    const body = await request.json();
-    const { kernelId } = body;
+function getStripe(): Stripe {
+  return new Stripe(process.env.STRIPE_SECRET_KEY!, {
+    apiVersion: "2026-07-29.dahlia" as Stripe.LatestApiVersion,
+  });
+}
 
-    if (!kernelId) {
-      return NextResponse.json(
-        { error: "Missing required field: kernelId" },
-        { status: 400 },
-      );
-    }
+export async function GET(request: NextRequest) {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 
-    const kernel = getKernel(kernelId);
+  const stripe = getStripe();
+  const session = await stripe.checkout.sessions.create({
+    mode: "payment",
+    line_items: [
+      {
+        price_data: {
+          currency: "usd",
+          product_data: {
+            name: "Valoric Pro",
+            description: "All kernels, unlimited builds, ZIP export",
+          },
+          unit_amount: 2900,
+        },
+        quantity: 1,
+      },
+    ],
+    success_url: `${appUrl}/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${appUrl}/?canceled=true`,
+  });
 
-    if (!kernel) {
-      return NextResponse.json({ error: "Kernel not found" }, { status: 404 });
-    }
-
-    if (kernel.free) {
-      return NextResponse.json({
-        kernel: kernel.id,
-        name: kernel.name,
-        free: true,
-        message: "This kernel is free — open the editor to use it.",
-        editorUrl: "/editor",
-      });
-    }
-
-    // In production, redirect to a Stripe Payment Link
-    return NextResponse.json({
-      kernel: kernel.id,
-      name: kernel.name,
-      free: false,
-      priceCents: kernel.priceCents,
-      checkoutUrl: `/store/checkout?kernel=${kernel.id}`,
-      message: "Redirect to checkout page for payment.",
-    });
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid request body" },
-      { status: 400 },
-    );
-  }
+  return NextResponse.redirect(session.url!);
 }

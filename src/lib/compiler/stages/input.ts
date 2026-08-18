@@ -1,4 +1,4 @@
-import type { CompilerNode } from "../types";
+import type { CompilerNode, CompileError } from "../types";
 
 // Shared parsed data shape (defined here to avoid circular imports)
 interface ParsedData {
@@ -40,6 +40,8 @@ export function runInputStage(node: CompilerNode, rawInput: string): string {
       return parsePrismaSchema(rawInput, node.config);
     case "typescript":
       return parseTypeScriptTypes(rawInput, node.config);
+    case "component-spec":
+      return parseComponentSpec(rawInput, node.config);
     default:
       return rawInput;
   }
@@ -190,6 +192,75 @@ function parsePrismaSchema(
     enums.push(match[1]);
   }
   return JSON.stringify({ type: "prisma", models, enums }, null, 2);
+}
+
+const ELEMENT_ALLOWLIST = new Set([
+  "div",
+  "section",
+  "article",
+  "header",
+  "footer",
+  "main",
+  "nav",
+  "aside",
+  "span",
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "button",
+  "a",
+  "img",
+  "form",
+  "input",
+  "textarea",
+  "select",
+  "label",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "td",
+  "th",
+]);
+
+function parseComponentSpec(
+  raw: string,
+  _config: Record<string, string>,
+): string {
+  const spec = JSON.parse(raw);
+  if (!spec.name || typeof spec.name !== "string") {
+    throw {
+      message: "Component spec requires a 'name' string",
+    } as CompileError;
+  }
+  if (!Array.isArray(spec.elements) || spec.elements.length === 0) {
+    throw {
+      message: "Component spec requires a non-empty 'elements' array",
+    } as CompileError;
+  }
+  for (const el of spec.elements) {
+    if (!ELEMENT_ALLOWLIST.has(el.type)) {
+      throw { message: `Unknown element type: "${el.type}"` } as CompileError;
+    }
+  }
+  return JSON.stringify(
+    {
+      type: "component-spec",
+      name: spec.name,
+      props: spec.props ?? [],
+      variant: spec.variant ?? "default",
+      elements: spec.elements,
+    },
+    null,
+    2,
+  );
 }
 
 function parseTypeScriptTypes(

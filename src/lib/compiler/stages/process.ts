@@ -16,6 +16,8 @@ export function runProcessStage(node: CompilerNode, input: string): string {
       return dedupePass(input, node.config);
     case "flatten":
       return flattenPass(input, node.config);
+    case "validate-component":
+      return validateComponentPass(input);
     default:
       return input;
   }
@@ -117,6 +119,36 @@ function dedupePass(input: string, _config: Record<string, string>): string {
   } catch {
     return input;
   }
+}
+
+function validateComponentPass(input: string): string {
+  const data = JSON.parse(input);
+  const warnings: string[] = [];
+  const props = data.props ?? [];
+  const propNames = new Set(props.map((p: { name: string }) => p.name));
+
+  for (const el of data.elements) {
+    const refs = el.content?.match(/\{\{(\w+)\}\}/g) ?? [];
+    for (const ref of refs) {
+      const name = ref.replace(/\{\{|\}\}/g, "");
+      if (!propNames.has(name)) {
+        warnings.push(`Element "${el.type}" references unknown prop "${name}"`);
+      }
+    }
+    if (el.items) {
+      const itemRef = el.items.replace(/\{\{|\}\}/g, "");
+      const prop = props.find((p: { name: string }) => p.name === itemRef);
+      if (!prop) {
+        warnings.push(`Loop items references unknown prop "${itemRef}"`);
+      } else if (!prop.type.endsWith("[]")) {
+        warnings.push(`Loop items prop "${itemRef}" is not an array type`);
+      }
+    }
+  }
+
+  data.warnings = warnings;
+  data.validated = true;
+  return JSON.stringify(data, null, 2);
 }
 
 function flattenPass(input: string, _config: Record<string, string>): string {

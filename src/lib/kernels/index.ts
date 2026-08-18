@@ -625,6 +625,73 @@ model Post {
       ],
     },
   },
+
+  // ── 13. Component Spec → React Component ────────────────────────────────────
+  {
+    id: "spec-to-component",
+    name: "Component Spec → React Component",
+    description:
+      "Paste a JSON spec describing your UI. Get a production-ready React component with TypeScript props and Tailwind CSS.",
+    category: "schema",
+    free: false,
+    priceCents: 999,
+    inputHint: "Paste your component spec JSON...",
+    exampleInput: `{
+  "name": "PricingCard",
+  "props": [
+    { "name": "title", "type": "string", "required": true },
+    { "name": "price", "type": "string", "required": true },
+    { "name": "features", "type": "string[]", "required": true },
+    { "name": "highlighted", "type": "boolean", "required": false, "default": "false" }
+  ],
+  "variant": "card",
+  "elements": [
+    { "type": "h3", "content": "{{title}}", "class": "text-xl font-bold" },
+    { "type": "p", "content": "{{price}}", "class": "text-3xl font-extrabold" },
+    {
+      "type": "ul",
+      "items": "{{features}}",
+      "itemClass": "flex items-center gap-2 text-sm text-muted-foreground",
+      "class": "space-y-3"
+    },
+    { "type": "button", "content": "Get Started", "class": "w-full mt-6" }
+  ]
+}`,
+    graph: {
+      name: "Component Spec → React",
+      nodes: [
+        {
+          id: "in-1",
+          kind: "input",
+          operation: "component-spec",
+          config: { label: "Component Spec" },
+        },
+        {
+          id: "proc-1",
+          kind: "process",
+          operation: "validate-component",
+          config: { label: "Validate Spec" },
+        },
+        {
+          id: "proc-2",
+          kind: "process",
+          operation: "transform",
+          config: { label: "Transform to IR", convention: "pascalCase" },
+        },
+        {
+          id: "out-1",
+          kind: "output",
+          operation: "react-component",
+          config: { label: "React Component", filename: "Component.tsx" },
+        },
+      ],
+      edges: [
+        { source: "in-1", target: "proc-1" },
+        { source: "proc-1", target: "proc-2" },
+        { source: "proc-2", target: "out-1" },
+      ],
+    },
+  },
 ];
 
 // ─── Lookup ───────────────────────────────────────────────────────────────────

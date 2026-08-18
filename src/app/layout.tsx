@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import type { ReactNode } from "react";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,12 +14,12 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Valoric Notes — A Notion-like Workspace",
+  title: "Valoric — SQL to TypeScript in seconds",
   description:
-    "A beautiful Notion-like editor built with Next.js. Block-based editing, nested pages, slash commands, and more.",
+    "Paste your schema. Get typed code. SQL, Prisma, OpenAPI, GraphQL, JSON Schema — all supported.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
