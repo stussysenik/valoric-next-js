@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
-import { compile } from "@/lib/compiler/engine";
+import { useState, useCallback, useEffect } from "react";
 import { kernels, getKernel } from "@/lib/kernels";
 import { downloadZip } from "@/lib/export";
 import {
@@ -10,6 +9,7 @@ import {
   buildsRemaining,
   isPro,
 } from "@/lib/freeTier";
+import { useCompileMachine } from "@/hooks/useCompileMachine";
 
 // ─── Only free kernels shown to free users ──────────────────────────────────
 const FREE_KERNEL_IDS = [
@@ -23,11 +23,6 @@ const FREE_KERNEL_IDS = [
 export default function Home() {
   const [selectedKernelId, setSelectedKernelId] = useState(FREE_KERNEL_IDS[0]);
   const [input, setInput] = useState("");
-  const [output, setOutput] = useState("");
-  const [filename, setFilename] = useState("output.ts");
-  const [error, setError] = useState("");
-  const [compiling, setCompiling] = useState(false);
-  const [buildCount, setBuildCount] = useState(0);
 
   const pro = isPro();
   const kernel = getKernel(selectedKernelId)!;
@@ -35,47 +30,43 @@ export default function Home() {
     ? kernels
     : kernels.filter((k) => FREE_KERNEL_IDS.includes(k.id));
 
+  const { state, compile } = useCompileMachine();
+  const { status, code, filename, error } = state;
+  const compiling = status === "compiling";
+
+  // Track a successful build for the free-tier counter.
+  useEffect(() => {
+    if (status === "success" && code) {
+      incrementBuilds();
+    }
+  }, [status, code]);
+
   const handleKernelChange = useCallback((id: string) => {
     const k = getKernel(id);
     if (k) {
       setSelectedKernelId(id);
       setInput(k.exampleInput);
-      setOutput("");
-      setError("");
     }
   }, []);
 
   const handleCompile = useCallback(() => {
     if (!canBuild()) return;
-    setCompiling(true);
-    setError("");
-    try {
-      const result = compile(kernel.graph, input);
-      setOutput(result.code);
-      setFilename(result.filename);
-      incrementBuilds();
-      setBuildCount((c) => c + 1);
-    } catch (e: unknown) {
-      setError((e as { message: string }).message || "Compilation failed");
-      setOutput("");
-    } finally {
-      setCompiling(false);
-    }
-  }, [kernel, input]);
+    compile(kernel.graph, input);
+  }, [kernel, input, compile]);
 
   const handleDownload = useCallback(() => {
-    if (!output) return;
+    if (!code) return;
     downloadZip(
       [
         {
           filename,
-          content: output,
+          content: code,
           language: filename.split(".").pop() || "ts",
         },
       ],
       "valoric-build",
     );
-  }, [output, filename]);
+  }, [code, filename]);
 
   const remaining = buildsRemaining();
 
@@ -105,7 +96,7 @@ export default function Home() {
         </h2>
         <p className="mt-2 text-gray-500">
           {pro
-            ? "Unlimited builds, all languages, ZIP export."
+            ? "Unlimited builds, all kernels, ZIP export."
             : "Paste your schema. Get typed code. Free builds: " +
               remaining +
               " left."}
@@ -127,7 +118,7 @@ export default function Home() {
               }`}
             >
               {k.name}
-              {!k.free && !pro && (
+              {k.pricing.kind !== "free" && !pro && (
                 <span className="ml-1 text-amber-500">★</span>
               )}
             </button>
@@ -166,7 +157,7 @@ export default function Home() {
               <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
                 Output
               </span>
-              {output && (
+              {code && (
                 <button
                   onClick={handleDownload}
                   className="text-xs text-indigo-600 hover:underline"
@@ -176,10 +167,12 @@ export default function Home() {
               )}
             </div>
             <div className="flex-1 min-h-[300px] w-full rounded-lg border border-gray-200 bg-gray-50 p-4 font-mono text-xs overflow-auto">
-              {error ? (
+              {compiling ? (
+                <span className="text-gray-400">Compiling…</span>
+              ) : error ? (
                 <span className="text-red-600">{error}</span>
-              ) : output ? (
-                <pre className="whitespace-pre text-gray-800">{output}</pre>
+              ) : code ? (
+                <pre className="whitespace-pre text-gray-800">{code}</pre>
               ) : (
                 <span className="text-gray-400">
                   Generated code will appear here
@@ -194,10 +187,10 @@ export default function Home() {
           {canBuild() ? (
             <button
               onClick={handleCompile}
-              disabled={compiling || !input.trim()}
+              disabled={!state.canCompile || !input.trim()}
               className="px-6 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              {compiling ? "Compiling..." : "Generate"}
+              {compiling ? "Compiling…" : "Generate"}
             </button>
           ) : (
             <a

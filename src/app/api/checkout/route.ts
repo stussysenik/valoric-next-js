@@ -7,7 +7,7 @@ function getStripe(): Stripe {
   });
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(_request: NextRequest) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const stripe = getStripe();
 
