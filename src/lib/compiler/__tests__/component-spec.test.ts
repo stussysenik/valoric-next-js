@@ -1,41 +1,69 @@
 import { describe, it, expect } from "vitest";
 import { compile } from "../engine";
-import { runInputStage } from "../stages/input";
-import { runProcessStage } from "../stages/process";
-import type { CompilerGraph } from "../types";
+import { runInputStage as _runInputStage } from "../stages/input";
+import { runProcessStage as _runProcessStage } from "../stages/process";
+import type { CompilerGraph, CompilerNode } from "../types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
+
+const runInputStage = (node: CompilerNode, rawInput: string) =>
+  runEffect(_runInputStage(node, rawInput));
+const runProcessStage = (
+  node: CompilerNode,
+  ir: import("../types").ParsedInput,
+) => runEffect(_runProcessStage(node, ir));
+
+// Helper to create test nodes with proper typing
+function inputNode(id: string, operation: string): CompilerNode {
+  return {
+    id: createNodeId(id),
+    kind: "input",
+    operation,
+    config: { label: "test" },
+  } as unknown as CompilerNode;
+}
+
+function procNode(id: string, operation: string): CompilerNode {
+  return {
+    id: createNodeId(id),
+    kind: "process",
+    operation,
+    config: { label: "test" },
+  } as unknown as CompilerNode;
+}
 
 const componentGraph: CompilerGraph = {
   name: "Component Spec → React",
   nodes: [
     {
-      id: "in-1",
+      id: createNodeId("in-1"),
       kind: "input",
       operation: "component-spec",
       config: { label: "Spec" },
-    },
+    } as unknown as CompilerNode,
     {
-      id: "proc-1",
+      id: createNodeId("proc-1"),
       kind: "process",
       operation: "validate-component",
       config: { label: "Validate" },
-    },
+    } as unknown as CompilerNode,
     {
-      id: "proc-2",
+      id: createNodeId("proc-2"),
       kind: "process",
       operation: "transform",
       config: { label: "Transform", convention: "pascalCase" },
-    },
+    } as unknown as CompilerNode,
     {
-      id: "out-1",
+      id: createNodeId("out-1"),
       kind: "output",
       operation: "react-component",
       config: { label: "Component", filename: "PricingCard.tsx" },
-    },
+    } as unknown as CompilerNode,
   ],
   edges: [
-    { source: "in-1", target: "proc-1" },
-    { source: "proc-1", target: "proc-2" },
-    { source: "proc-2", target: "out-1" },
+    { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+    { source: createNodeId("proc-1"), target: createNodeId("proc-2") },
+    { source: createNodeId("proc-2"), target: createNodeId("out-1") },
   ],
 };
 
@@ -62,145 +90,132 @@ const validSpec = JSON.stringify({
 
 describe("component-spec input stage", () => {
   it("parses a valid spec into IR", () => {
-    const node = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
-    const result = runInputStage(node, validSpec);
-    const parsed = JSON.parse(result);
-    expect(parsed.type).toBe("component-spec");
-    expect(parsed.name).toBe("PricingCard");
-    expect(parsed.elements).toHaveLength(4);
+    const result = runInputStage(
+      inputNode("in-1", "component-spec"),
+      validSpec,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.kind).toBe("component-spec");
+      if (result.value.kind === "component-spec") {
+        expect(result.value.name).toBe("PricingCard");
+        expect(result.value.elements).toHaveLength(4);
+      }
+    }
   });
 
-  it("throws on missing name", () => {
-    const node = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
+  it("returns error on missing name", () => {
     const bad = JSON.stringify({ elements: [{ type: "div", content: "x" }] });
-    expect(() => runInputStage(node, bad)).toThrow();
+    const result = runInputStage(inputNode("in-1", "component-spec"), bad);
+    expect(result.ok).toBe(false);
   });
 
-  it("throws on empty elements", () => {
-    const node = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
+  it("returns error on empty elements", () => {
     const bad = JSON.stringify({ name: "Test", elements: [] });
-    expect(() => runInputStage(node, bad)).toThrow();
+    const result = runInputStage(inputNode("in-1", "component-spec"), bad);
+    expect(result.ok).toBe(false);
   });
 
-  it("throws on unknown element type", () => {
-    const node = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
+  it("returns error on unknown element type", () => {
     const bad = JSON.stringify({
       name: "Test",
       elements: [{ type: "fancy-widget", content: "x" }],
     });
-    expect(() => runInputStage(node, bad)).toThrow();
+    const result = runInputStage(inputNode("in-1", "component-spec"), bad);
+    expect(result.ok).toBe(false);
   });
 });
 
 describe("validate-component process stage", () => {
   it("passes validation for valid prop references", () => {
-    const inputNode = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
-    const ir = runInputStage(inputNode, validSpec);
-    const procNode = {
-      id: "proc-1",
-      kind: "process" as const,
-      operation: "validate-component",
-      config: {},
-    };
-    const result = runProcessStage(procNode, ir);
-    const parsed = JSON.parse(result);
-    expect(parsed.validated).toBe(true);
-    expect(parsed.warnings).toHaveLength(0);
+    const inputResult = runInputStage(
+      inputNode("in-1", "component-spec"),
+      validSpec,
+    );
+    expect(inputResult.ok).toBe(true);
+    if (!inputResult.ok) return;
+
+    const result = runProcessStage(
+      procNode("proc-1", "validate-component"),
+      inputResult.value,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok && result.value.kind === "component-spec") {
+      expect(result.value.warnings).toHaveLength(0);
+    }
   });
 
   it("warns on unknown prop reference", () => {
-    const content = "{" + "{unknownProp}" + "}";
     const spec = JSON.stringify({
       name: "Test",
       props: [{ name: "title", type: "string" }],
-      elements: [{ type: "h3", content: content }],
+      elements: [{ type: "h3", content: "{{unknownProp}}" }],
     });
-    const inputNode = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
-    const ir = runInputStage(inputNode, spec);
-    const procNode = {
-      id: "proc-1",
-      kind: "process" as const,
-      operation: "validate-component",
-      config: {},
-    };
-    const result = runProcessStage(procNode, ir);
-    const parsed = JSON.parse(result);
-    expect(parsed.warnings.length).toBeGreaterThan(0);
+    const inputResult = runInputStage(
+      inputNode("in-1", "component-spec"),
+      spec,
+    );
+    expect(inputResult.ok).toBe(true);
+    if (!inputResult.ok) return;
+
+    const result = runProcessStage(
+      procNode("proc-1", "validate-component"),
+      inputResult.value,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok && result.value.kind === "component-spec") {
+      expect(result.value.warnings.length).toBeGreaterThan(0);
+    }
   });
 
   it("warns when loop items prop is not an array", () => {
-    const items = "{" + "{title}" + "}";
     const spec = JSON.stringify({
       name: "Test",
       props: [{ name: "title", type: "string" }],
-      elements: [{ type: "ul", items: items }],
+      elements: [{ type: "ul", items: "{{title}}" }],
     });
-    const inputNode = {
-      id: "in-1",
-      kind: "input" as const,
-      operation: "component-spec",
-      config: {},
-    };
-    const ir = runInputStage(inputNode, spec);
-    const procNode = {
-      id: "proc-1",
-      kind: "process" as const,
-      operation: "validate-component",
-      config: {},
-    };
-    const result = runProcessStage(procNode, ir);
-    const parsed = JSON.parse(result);
-    expect(parsed.warnings.some((w: string) => w.includes("array"))).toBe(true);
+    const inputResult = runInputStage(
+      inputNode("in-1", "component-spec"),
+      spec,
+    );
+    expect(inputResult.ok).toBe(true);
+    if (!inputResult.ok) return;
+
+    const result = runProcessStage(
+      procNode("proc-1", "validate-component"),
+      inputResult.value,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok && result.value.kind === "component-spec") {
+      expect(
+        result.value.warnings.some((w: string) => w.includes("array")),
+      ).toBe(true);
+    }
   });
 });
 
 describe("react-component output stage", () => {
   it("generates valid TSX from a spec", () => {
     const result = compile(componentGraph, validSpec);
-    expect(result.code).toContain("interface PricingCardProps");
-    expect(result.code).toContain("export function PricingCard");
-    expect(result.code).toContain("title: string;");
-    expect(result.code).toContain("highlighted?: boolean;");
-    expect(result.code).toContain("{title}");
-    expect(result.code).toContain("{price}");
-    expect(result.code).toContain("{features.map((item, i) =>");
-    expect(result.filename).toBe("PricingCard.tsx");
-    expect(result.format).toBe("typescript");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.value.code).toContain("interface PricingCardProps");
+    expect(result.value.code).toContain("export function PricingCard");
+    expect(result.value.code).toContain("title: string;");
+    expect(result.value.code).toContain("highlighted?: boolean;");
+    expect(result.value.code).toContain("{title}");
+    expect(result.value.code).toContain("{price}");
+    expect(result.value.code).toContain("{features.map((item, i) =>");
+    expect(result.value.filename).toBe("PricingCard.tsx");
+    expect(result.value.format).toBe("typescript");
   });
 
   it("generates cn() import", () => {
     const result = compile(componentGraph, validSpec);
-    expect(result.code).toContain('import { cn } from "@/lib/utils"');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.code).toContain('import { cn } from "@/lib/utils"');
   });
 
   it("handles void elements (img, input)", () => {
@@ -215,19 +230,23 @@ describe("react-component output stage", () => {
       ],
     });
     const result = compile(componentGraph, spec);
-    expect(result.code).toContain("<img");
-    expect(result.code).toContain("src={src}");
-    expect(result.code).toContain("alt={alt}");
-    expect(result.code).toContain("/>");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.code).toContain("<img");
+    expect(result.value.code).toContain("src={src}");
+    expect(result.value.code).toContain("alt={alt}");
+    expect(result.value.code).toContain("/>");
   });
 });
 
 describe("full pipeline integration", () => {
   it("produces output with correct stats", () => {
     const result = compile(componentGraph, validSpec);
-    expect(result.stats.nodeCount).toBe(4);
-    expect(result.stats.passes).toContain("input:component-spec");
-    expect(result.stats.passes).toContain("process:validate-component");
-    expect(result.stats.outputLines).toBeGreaterThan(10);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.stats.nodeCount).toBe(4);
+    expect(result.value.stats.passes).toContain("input:component-spec");
+    expect(result.value.stats.passes).toContain("process:validate-component");
+    expect(result.value.stats.outputLines).toBeGreaterThan(10);
   });
 });

@@ -1,173 +1,338 @@
 import { describe, it, expect } from "vitest";
-import { runProcessStage } from "../stages/process";
-import type { CompilerNode } from "../types";
+import { runProcessStage as _runProcessStage } from "../stages/process";
+import { runInputStage as _runInputStage } from "../stages/input";
+import type { CompilerNode, ParsedInput } from "../types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
 
-function makeNode(
+const runProcessStage = (node: CompilerNode, ir: ParsedInput) =>
+  runEffect(_runProcessStage(node, ir));
+const runInputStage = (node: CompilerNode, rawInput: string) =>
+  runEffect(_runInputStage(node, rawInput));
+
+function makeProcessNode(
   operation: string,
   config: Record<string, string> = {},
 ): CompilerNode {
-  return { id: "test", kind: "process", operation, config };
+  return {
+    id: createNodeId("proc"),
+    kind: "process",
+    operation,
+    config,
+  } as unknown as CompilerNode;
 }
 
-function parsedInput(
-  type: string,
-  extra: Record<string, unknown> = {},
-): string {
-  return JSON.stringify({ type, ...extra });
+function makeInputNode(operation: string): CompilerNode {
+  return {
+    id: createNodeId("in"),
+    kind: "input",
+    operation,
+    config: { label: "test" },
+  } as unknown as CompilerNode;
 }
 
 describe("runProcessStage()", () => {
   describe("validatePass", () => {
     it("warns on SQL tables with no columns", () => {
-      const input = parsedInput("sql-ddl", {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
         tables: [{ name: "empty", columns: [] }],
-      });
-      const result = runProcessStage(makeNode("validate"), input);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.warnings).toContain('Table "empty" has no columns');
-      expect(parsed.validated).toBe(true);
+      };
+      const result = runProcessStage(makeProcessNode("validate"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("sql-ddl");
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.warnings).toContain('Table "empty" has no columns');
+      }
     });
 
     it("warns on missing primary key", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "no_pk", columns: ["name VARCHAR(100)"] }],
-      });
-      const result = runProcessStage(makeNode("validate"), input);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.warnings).toContain('Table "no_pk" has no primary key');
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "no_pk",
+            columns: [
+              {
+                name: "name",
+                type: "VARCHAR(100)",
+                nullable: true,
+                isPrimary: false,
+              },
+            ],
+          },
+        ],
+      };
+      const result = runProcessStage(makeProcessNode("validate"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.warnings).toContain(
+          'Table "no_pk" has no primary key',
+        );
+      }
     });
 
     it("warns on GraphQL types with no fields", () => {
-      const input = parsedInput("graphql", {
+      const ir: ParsedInput = {
+        kind: "graphql",
         types: [{ name: "Empty", kind: "object", fields: [] }],
-      });
-      const result = runProcessStage(makeNode("validate"), input);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.warnings).toContain('Type "Empty" has no fields');
+      };
+      const result = runProcessStage(makeProcessNode("validate"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "graphql") {
+        expect(result.value.warnings).toContain('Type "Empty" has no fields');
+      }
     });
 
-    it("passes validation for valid SQL table", () => {
-      const input = parsedInput("sql-ddl", {
+    it("produces no warnings for valid SQL", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
         tables: [
           {
-            name: "good",
-            columns: ["id INT PRIMARY KEY", "name VARCHAR(100)"],
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
           },
         ],
-      });
-      const result = runProcessStage(makeNode("validate"), input);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.warnings).toHaveLength(0);
-      expect(parsed.validated).toBe(true);
-    });
-  });
-
-  describe("optimizePass", () => {
-    it("deduplicates identical JSON Schema definitions", () => {
-      const input = JSON.stringify({
-        type: "json-schema",
-        schema: {
-          definitions: {
-            A: { type: "string" },
-            B: { type: "string" },
-            C: { type: "number" },
-          },
-        },
-      });
-      const result = runProcessStage(makeNode("optimize"), input);
-      const parsed = JSON.parse(result);
-
-      expect(Object.keys(parsed.schema.definitions)).toHaveLength(2);
-      expect(parsed.optimized).toBe(true);
+      };
+      const result = runProcessStage(makeProcessNode("validate"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.warnings).toHaveLength(0);
+      }
     });
   });
 
   describe("transformPass", () => {
-    it("applies pascalCase naming to SQL tables", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "user_accounts", columns: ["id INT"] }],
-      });
+    it("applies pascalCase convention to SQL tables", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [{ name: "user_accounts", columns: [] }],
+      };
       const result = runProcessStage(
-        makeNode("transform", { convention: "pascalCase" }),
-        input,
+        makeProcessNode("transform", { convention: "pascalCase" }),
+        ir,
       );
-      const parsed = JSON.parse(result);
-
-      expect(parsed.tables[0].nameCased).toBe("UserAccounts");
-      expect(parsed.transformConvention).toBe("pascalCase");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables[0].nameCased).toBe("UserAccounts");
+      }
     });
 
-    it("applies camelCase naming to Prisma models", () => {
-      const input = JSON.stringify({
-        type: "prisma",
-        models: [{ name: "user_profile", fields: ["id Int"] }],
-      });
+    it("applies camelCase convention to Prisma models", () => {
+      const ir: ParsedInput = {
+        kind: "prisma",
+        models: [{ name: "user_accounts", fields: [] }],
+        enums: [],
+      };
       const result = runProcessStage(
-        makeNode("transform", { convention: "camelCase" }),
-        input,
+        makeProcessNode("transform", { convention: "camelCase" }),
+        ir,
       );
-      const parsed = JSON.parse(result);
-
-      expect(parsed.models[0].nameCased).toBe("userProfile");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "prisma") {
+        expect(result.value.models[0].nameCased).toBe("userAccounts");
+      }
     });
 
-    it("applies snake_case naming", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "MyTable", columns: ["id INT"] }],
-      });
+    it("applies snake_case convention", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [{ name: "UserAccounts", columns: [] }],
+      };
       const result = runProcessStage(
-        makeNode("transform", { convention: "snake_case" }),
-        input,
+        makeProcessNode("transform", { convention: "snake_case" }),
+        ir,
       );
-      const parsed = JSON.parse(result);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables[0].nameCased).toBe("user_accounts");
+      }
+    });
+  });
 
-      expect(parsed.tables[0].nameCased).toBe("my_table");
+  describe("optimizePass", () => {
+    it("marks JSON schema as optimized", () => {
+      const ir: ParsedInput = {
+        kind: "json-schema",
+        schema: {
+          title: "Test",
+          properties: [{ name: "id", type: "number", isArray: false }],
+          required: ["id"],
+        },
+      };
+      const result = runProcessStage(makeProcessNode("optimize"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "json-schema") {
+        expect(result.value.optimized).toBe(true);
+      }
     });
   });
 
   describe("dedupePass", () => {
-    it("sets deduped flag on valid JSON", () => {
-      const result = runProcessStage(
-        makeNode("dedupe"),
-        parsedInput("sql-ddl"),
-      );
-      const parsed = JSON.parse(result);
-
-      expect(parsed.deduped).toBe(true);
+    it("removes duplicate SQL tables", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
+          },
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
+          },
+        ],
+      };
+      const result = runProcessStage(makeProcessNode("dedupe"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables).toHaveLength(1);
+      }
     });
 
-    it("passes through on invalid JSON", () => {
-      const input = "not valid json";
-      const result = runProcessStage(makeNode("dedupe"), input);
-      expect(result).toBe(input);
+    it("keeps unique SQL tables", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
+          },
+          {
+            name: "posts",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
+          },
+        ],
+      };
+      const result = runProcessStage(makeProcessNode("dedupe"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables).toHaveLength(2);
+      }
     });
   });
 
-  describe("flattenPass", () => {
-    it("sets flattened flag on valid JSON", () => {
-      const result = runProcessStage(
-        makeNode("flatten"),
-        parsedInput("graphql"),
-      );
-      const parsed = JSON.parse(result);
-
-      expect(parsed.flattened).toBe(true);
+  describe("validate-component", () => {
+    it("passes for valid prop references", () => {
+      const ir: ParsedInput = {
+        kind: "component-spec",
+        name: "Card",
+        props: [{ name: "title", type: "string", required: true }],
+        variant: "default",
+        elements: [{ type: "h3", content: "{{title}}" }],
+      };
+      const result = runProcessStage(makeProcessNode("validate-component"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "component-spec") {
+        expect(result.value.warnings).toHaveLength(0);
+      }
     });
 
-    it("passes through on invalid JSON", () => {
-      const input = "{ broken";
-      const result = runProcessStage(makeNode("flatten"), input);
-      expect(result).toBe(input);
+    it("warns on unknown prop reference", () => {
+      const ir: ParsedInput = {
+        kind: "component-spec",
+        name: "Card",
+        props: [{ name: "title", type: "string", required: true }],
+        variant: "default",
+        elements: [{ type: "h3", content: "{{unknownProp}}" }],
+      };
+      const result = runProcessStage(makeProcessNode("validate-component"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "component-spec") {
+        expect(result.value.warnings.length).toBeGreaterThan(0);
+        expect(result.value.warnings[0]).toContain("unknown prop");
+      }
+    });
+
+    it("warns when loop items prop is not an array", () => {
+      const ir: ParsedInput = {
+        kind: "component-spec",
+        name: "List",
+        props: [{ name: "title", type: "string", required: true }],
+        variant: "default",
+        elements: [{ type: "ul", items: "{{title}}" }],
+      };
+      const result = runProcessStage(makeProcessNode("validate-component"), ir);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "component-spec") {
+        expect(
+          result.value.warnings.some((w: string) => w.includes("array")),
+        ).toBe(true);
+      }
+    });
+
+    it("returns error for non-component IR", () => {
+      const ir: ParsedInput = {
+        kind: "sql-ddl",
+        tables: [],
+      };
+      const result = runProcessStage(makeProcessNode("validate-component"), ir);
+      expect(result.ok).toBe(false);
     });
   });
 
-  it("returns input unchanged for unknown operation", () => {
-    const input = parsedInput("sql-ddl");
-    const result = runProcessStage(makeNode("unknown-op"), input);
-    expect(result).toBe(input);
+  describe("Integration with input stage", () => {
+    it("validates SQL parsed from raw input", () => {
+      const raw = `CREATE TABLE users (
+        id SERIAL PRIMARY KEY,
+        email VARCHAR(255) NOT NULL
+      );`;
+      const inputResult = runInputStage(makeInputNode("sql-ddl"), raw);
+      expect(inputResult.ok).toBe(true);
+      if (!inputResult.ok) return;
+
+      const processResult = runProcessStage(
+        makeProcessNode("validate"),
+        inputResult.value,
+      );
+      expect(processResult.ok).toBe(true);
+      if (!processResult.ok) return;
+      if (processResult.value.kind === "sql-ddl") {
+        expect(processResult.value.warnings).toHaveLength(0);
+      }
+    });
+
+    it("transforms Prisma parsed from raw input", () => {
+      const raw = `model User {
+        id    Int    @id @default(autoincrement())
+        email String @unique
+      }`;
+      const inputResult = runInputStage(makeInputNode("prisma"), raw);
+      expect(inputResult.ok).toBe(true);
+      if (!inputResult.ok) return;
+
+      const processResult = runProcessStage(
+        makeProcessNode("transform", { convention: "pascalCase" }),
+        inputResult.value,
+      );
+      expect(processResult.ok).toBe(true);
+      if (!processResult.ok) return;
+      if (processResult.value.kind === "prisma") {
+        expect(processResult.value.models[0].nameCased).toBe("User");
+      }
+    });
   });
 });

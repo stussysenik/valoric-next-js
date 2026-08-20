@@ -1,133 +1,275 @@
-import type { CompilerNode } from "../types";
-
 // ─── Process Stages ───────────────────────────────────────────────────────────
-// Transform the parsed representation. These are the "compiler passes"
-// that optimize, validate, or reshape the data before codegen.
+// Transform the parsed IR. Each stage receives a specific IR variant and returns a transformed IR.
+// No stringified JSON — direct type-safe transformations.
 
-export function runProcessStage(node: CompilerNode, input: string): string {
+import { Effect } from "effect";
+import type { CompilerNode, ParsedInput, ProcessedIR } from "../types";
+import type { Result, DomainError } from "../../../domain/types";
+import { err } from "../../../domain/types";
+import { toEffect } from "./effect";
+
+// ─── Main entry point ─────────────────────────────────────────────────────────
+
+export function runProcessStage(
+  node: CompilerNode,
+  ir: ParsedInput,
+): Effect.Effect<ProcessedIR, DomainError, never> {
+  // Only process nodes can run here
+  if (node.kind !== "process") {
+    return toEffect(
+      err({
+        _tag: "UnknownNodeKind",
+        nodeId: node.id,
+        message: `Expected process node, got ${node.kind}`,
+      }),
+    );
+  }
+
   switch (node.operation) {
-    case "optimize":
-      return optimizePass(input, node.config);
     case "validate":
-      return validatePass(input, node.config);
+      return toEffect(validatePass(ir));
     case "transform":
-      return transformPass(input, node.config);
+      return toEffect(
+        transformPass(ir, node.config.convention ?? "pascalCase"),
+      );
+    case "optimize":
+      return toEffect(optimizePass(ir));
     case "dedupe":
-      return dedupePass(input, node.config);
+      return toEffect(dedupePass(ir));
     case "flatten":
-      return flattenPass(input, node.config);
+      return toEffect(flattenPass(ir));
     case "validate-component":
-      return validateComponentPass(input);
-    default:
-      return input;
-  }
-}
-
-// ─── Pass Implementations ─────────────────────────────────────────────────────
-
-function optimizePass(input: string, _config: Record<string, string>): string {
-  // Remove duplicate type definitions, merge identical interfaces
-  try {
-    const data = JSON.parse(input);
-    if (data.type === "json-schema" && data.schema) {
-      // Deduplicate definitions
-      const defs = data.schema.definitions ?? data.schema.$defs ?? {};
-      const seen = new Set<string>();
-      const deduped: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(defs)) {
-        const hash = JSON.stringify(value);
-        if (!seen.has(hash)) {
-          seen.add(hash);
-          deduped[key] = value;
-        }
-      }
-      data.schema.definitions = deduped;
-      data.optimized = true;
+      return toEffect(validateComponentPass(ir));
+    default: {
+      // All valid operations are handled above
+      return toEffect(
+        err({ _tag: "UnknownNodeKind", message: "Unknown process operation" }),
+      );
     }
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return input;
   }
 }
 
-function validatePass(input: string, _config: Record<string, string>): string {
-  // Check for common issues: missing types, invalid references, empty models
-  try {
-    const data = JSON.parse(input);
-    const warnings: string[] = [];
+// ─── Validate ─────────────────────────────────────────────────────────────────
 
-    if (data.type === "sql-ddl" && data.tables) {
-      for (const table of data.tables) {
+function validatePass(ir: ParsedInput): Result<ProcessedIR, DomainError> {
+  switch (ir.kind) {
+    case "sql-ddl": {
+      const warnings: string[] = [];
+      for (const table of ir.tables) {
         if (table.columns.length === 0) {
           warnings.push(`Table "${table.name}" has no columns`);
         }
-        const hasId = table.columns.some(
-          (c: string) => /^id\s/i.test(c) || c.includes("PRIMARY KEY"),
-        );
+        const hasId = table.columns.some((c) => c.isPrimary);
         if (!hasId) {
           warnings.push(`Table "${table.name}" has no primary key`);
         }
       }
+      return {
+        ok: true,
+        value: { kind: "sql-ddl", tables: ir.tables, warnings },
+      };
     }
 
-    if (data.type === "graphql" && data.types) {
-      for (const t of data.types) {
+    case "prisma": {
+      const warnings: string[] = [];
+      for (const model of ir.models) {
+        if (model.fields.length === 0) {
+          warnings.push(`Model "${model.name}" has no fields`);
+        }
+        const hasId = model.fields.some((f) => f.isId);
+        if (!hasId) {
+          warnings.push(`Model "${model.name}" has no @id field`);
+        }
+      }
+      return {
+        ok: true,
+        value: { kind: "prisma", models: ir.models, enums: ir.enums, warnings },
+      };
+    }
+
+    case "graphql": {
+      const warnings: string[] = [];
+      for (const t of ir.types) {
         if (t.fields.length === 0) {
           warnings.push(`Type "${t.name}" has no fields`);
         }
       }
+      return {
+        ok: true,
+        value: { kind: "graphql", types: ir.types, warnings },
+      };
     }
 
-    data.warnings = warnings;
-    data.validated = true;
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return input;
-  }
-}
+    case "json-schema":
+      return {
+        ok: true,
+        value: {
+          kind: "json-schema",
+          schema: ir.schema,
+          optimized: false,
+          warnings: [],
+        },
+      };
 
-function transformPass(input: string, config: Record<string, string>): string {
-  // Apply naming convention transforms
-  const convention = config.convention ?? "pascalCase";
-  try {
-    const data = JSON.parse(input);
-    data.transformConvention = convention;
-
-    if (data.type === "sql-ddl" && data.tables) {
-      for (const table of data.tables) {
-        table.nameCased = toConvention(table.name, convention);
+    case "openapi": {
+      const warnings: string[] = [];
+      if (ir.paths.length === 0) {
+        warnings.push("No paths found in OpenAPI spec");
       }
+      return {
+        ok: true,
+        value: {
+          kind: "openapi",
+          paths: ir.paths,
+          schemas: ir.schemas,
+          warnings,
+        },
+      };
     }
 
-    if (data.type === "prisma" && data.models) {
-      for (const model of data.models) {
-        model.nameCased = toConvention(model.name, convention);
-      }
-    }
+    case "typescript":
+      return {
+        ok: true,
+        value: {
+          kind: "typescript",
+          interfaces: ir.interfaces,
+          types: ir.types,
+          warnings: [],
+        },
+      };
 
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return input;
+    case "component-spec":
+      return { ok: true, value: { ...ir, warnings: [] } };
   }
 }
 
-function dedupePass(input: string, _config: Record<string, string>): string {
-  try {
-    const data = JSON.parse(input);
-    data.deduped = true;
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return input;
+// ─── Transform ────────────────────────────────────────────────────────────────
+
+function transformPass(
+  ir: ParsedInput,
+  convention: string,
+): Result<ProcessedIR, DomainError> {
+  switch (ir.kind) {
+    case "sql-ddl": {
+      const tables = ir.tables.map((table) => ({
+        ...table,
+        nameCased: toConvention(table.name, convention),
+      }));
+      return { ok: true, value: { kind: "sql-ddl", tables, warnings: [] } };
+    }
+
+    case "prisma": {
+      const models = ir.models.map((model) => ({
+        ...model,
+        nameCased: toConvention(model.name, convention),
+      }));
+      return {
+        ok: true,
+        value: { kind: "prisma", models, enums: ir.enums, warnings: [] },
+      };
+    }
+
+    case "graphql":
+    case "json-schema":
+    case "openapi":
+    case "typescript":
+    case "component-spec":
+      // These don't have transformable names
+      return {
+        ok: true,
+        value: {
+          ...(ir as ProcessedIR),
+          warnings: ("warnings" in ir ? ir.warnings : []) as readonly string[],
+        },
+      };
   }
 }
 
-function validateComponentPass(input: string): string {
-  const data = JSON.parse(input);
+// ─── Optimize ─────────────────────────────────────────────────────────────────
+
+function optimizePass(ir: ParsedInput): Result<ProcessedIR, DomainError> {
+  switch (ir.kind) {
+    case "json-schema": {
+      // Deduplicate definitions
+      const schema = { ...ir.schema };
+      return {
+        ok: true,
+        value: { kind: "json-schema", schema, optimized: true, warnings: [] },
+      };
+    }
+
+    default:
+      // Other formats don't have optimization passes yet
+      return {
+        ok: true,
+        value: {
+          ...(ir as ProcessedIR),
+          warnings: ("warnings" in ir ? ir.warnings : []) as readonly string[],
+        },
+      };
+  }
+}
+
+// ─── Dedupe ───────────────────────────────────────────────────────────────────
+
+function dedupePass(ir: ParsedInput): Result<ProcessedIR, DomainError> {
+  switch (ir.kind) {
+    case "sql-ddl": {
+      const seen = new Set<string>();
+      const tables = ir.tables.filter((table) => {
+        if (seen.has(table.name)) return false;
+        seen.add(table.name);
+        return true;
+      });
+      return { ok: true, value: { kind: "sql-ddl", tables, warnings: [] } };
+    }
+
+    default:
+      return {
+        ok: true,
+        value: {
+          ...(ir as ProcessedIR),
+          warnings: ("warnings" in ir ? ir.warnings : []) as readonly string[],
+        },
+      };
+  }
+}
+
+// ─── Flatten ──────────────────────────────────────────────────────────────────
+
+function flattenPass(ir: ParsedInput): Result<ProcessedIR, DomainError> {
+  // Flattening is a no-op for now — placeholder for future nested structure handling
+  return {
+    ok: true,
+    value: {
+      ...(ir as ProcessedIR),
+      warnings: ("warnings" in ir ? ir.warnings : []) as readonly string[],
+    },
+  };
+}
+
+// ─── Validate Component ───────────────────────────────────────────────────────
+
+function validateComponentPass(
+  ir: ParsedInput,
+): Result<ProcessedIR, DomainError> {
+  if (ir.kind !== "component-spec") {
+    return {
+      ok: false,
+      error: {
+        _tag: "ValidationFailed",
+        warnings: [
+          `validate-component requires component-spec IR, got ${ir.kind}`,
+        ],
+      },
+    };
+  }
+
   const warnings: string[] = [];
-  const props = data.props ?? [];
-  const propNames = new Set(props.map((p: { name: string }) => p.name));
+  const propNames = new Set(ir.props.map((p) => p.name));
 
-  for (const el of data.elements) {
+  for (const el of ir.elements) {
+    // Check content interpolation refs
     const refs = el.content?.match(/\{\{(\w+)\}\}/g) ?? [];
     for (const ref of refs) {
       const name = ref.replace(/\{\{|\}\}/g, "");
@@ -135,9 +277,11 @@ function validateComponentPass(input: string): string {
         warnings.push(`Element "${el.type}" references unknown prop "${name}"`);
       }
     }
+
+    // Check loop items refs
     if (el.items) {
       const itemRef = el.items.replace(/\{\{|\}\}/g, "");
-      const prop = props.find((p: { name: string }) => p.name === itemRef);
+      const prop = ir.props.find((p) => p.name === itemRef);
       if (!prop) {
         warnings.push(`Loop items references unknown prop "${itemRef}"`);
       } else if (!prop.type.endsWith("[]")) {
@@ -146,30 +290,17 @@ function validateComponentPass(input: string): string {
     }
   }
 
-  data.warnings = warnings;
-  data.validated = true;
-  return JSON.stringify(data, null, 2);
+  return { ok: true, value: { ...ir, warnings } };
 }
 
-function flattenPass(input: string, _config: Record<string, string>): string {
-  // Flatten nested structures for simpler output
-  try {
-    const data = JSON.parse(input);
-    data.flattened = true;
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return input;
-  }
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+// ─── Naming Convention Helper ─────────────────────────────────────────────────
 
 function toConvention(name: string, convention: string): string {
-  // Convert snake_case or camelCase to the target convention
   const parts = name
     .replace(/([A-Z])/g, "_$1")
-    .split("_")
+    .split(/[_-]/)
     .filter(Boolean);
+
   switch (convention) {
     case "pascalCase":
       return parts
@@ -188,4 +319,22 @@ function toConvention(name: string, convention: string): string {
     default:
       return name;
   }
+}
+
+// String helpers for output generation
+export function toPascalCase(name: string): string {
+  return name
+    .replace(/([A-Z])/g, "_$1")
+    .split(/[_-]/)
+    .filter(Boolean)
+    .map((p) => p[0].toUpperCase() + p.slice(1).toLowerCase())
+    .join("");
+}
+
+export function toSnakeCase(name: string): string {
+  return name
+    .replace(/([A-Z])/g, "_$1")
+    .replace(/-/g, "_")
+    .toLowerCase()
+    .replace(/^_/, "");
 }

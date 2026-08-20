@@ -1,19 +1,24 @@
-import type { CompilerGraph } from "../compiler/types";
+import type {
+  CompilerGraph,
+  PipelineCategory,
+  PipelinePricing,
+} from "../../domain/types";
+import { createNodeId } from "../../domain/types";
 
-// ─── Kernel Templates ─────────────────────────────────────────────────────────
-// Each kernel is a pre-built visual pipeline: Input → Process → Output.
+// ─── Pipeline Templates ───────────────────────────────────────────────────────
+// Each pipeline is a pre-built visual graph: Input → Process → Output.
 // Users load one, paste their input, hit compile, and get generated code.
 // These are the products people pay for.
 
-export interface KernelTemplate {
+export interface Kernel {
   id: string;
   name: string;
   description: string;
-  category: "schema" | "api" | "database" | "types";
-  /** Free kernels are available to everyone. Paid kernels require purchase. */
-  free: boolean;
-  /** Price in cents — only for paid kernels */
-  priceCents?: number;
+  category: PipelineCategory;
+  /** Pipeline state machine: draft → published → deprecated */
+  status: "draft" | "published" | "deprecated";
+  /** Pricing — separate from status */
+  pricing: PipelinePricing;
   /** The input format hint shown to users */
   inputHint: string;
   /** Example input that pre-fills the input panel */
@@ -21,7 +26,7 @@ export interface KernelTemplate {
   graph: CompilerGraph;
 }
 
-export const kernels: KernelTemplate[] = [
+export const pipelines: Kernel[] = [
   // ── 1. SQL DDL → TypeScript ─────────────────────────────────────────────────
   {
     id: "sql-to-ts",
@@ -29,7 +34,8 @@ export const kernels: KernelTemplate[] = [
     description:
       "Paste CREATE TABLE statements. Get typed interfaces for every table. Maps SQL types to TypeScript automatically.",
     category: "database",
-    free: true,
+    status: "published",
+    pricing: { kind: "free" },
     inputHint: "Paste CREATE TABLE DDL statements...",
     exampleInput: `CREATE TABLE users (
   id SERIAL PRIMARY KEY,
@@ -49,27 +55,27 @@ CREATE TABLE posts (
       name: "SQL → TypeScript",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "sql-ddl",
           config: { label: "SQL DDL Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "typescript",
           config: { label: "TypeScript Output", filename: "db-types.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -81,8 +87,8 @@ CREATE TABLE posts (
     description:
       "Generate Zod schemas from your SQL DDL. Use them to validate API inputs with full type safety.",
     category: "database",
-    free: false,
-    priceCents: 299,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 299 },
     inputHint: "Paste CREATE TABLE DDL statements...",
     exampleInput: `CREATE TABLE products (
   id SERIAL PRIMARY KEY,
@@ -95,27 +101,27 @@ CREATE TABLE posts (
       name: "SQL → Zod",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "sql-ddl",
           config: { label: "SQL DDL Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "zod",
           config: { label: "Zod Output", filename: "schemas.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -127,7 +133,8 @@ CREATE TABLE posts (
     description:
       "Convert your Prisma schema to standalone TypeScript interfaces. No runtime dependency on Prisma client.",
     category: "database",
-    free: true,
+    status: "published",
+    pricing: { kind: "free" },
     inputHint: "Paste your Prisma schema...",
     exampleInput: `model User {
   id    Int    @id @default(autoincrement())
@@ -147,27 +154,27 @@ model Post {
       name: "Prisma → TypeScript",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "prisma",
           config: { label: "Prisma Schema Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "transform",
           config: { label: "Transform Types", convention: "pascalCase" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "typescript",
           config: { label: "TypeScript Output", filename: "prisma-types.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -179,8 +186,8 @@ model Post {
     description:
       "Generate Zod schemas that match your Prisma models. Perfect for tRPC or Next.js API route validation.",
     category: "database",
-    free: false,
-    priceCents: 299,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 299 },
     inputHint: "Paste your Prisma schema...",
     exampleInput: `model User {
   id    Int    @id @default(autoincrement())
@@ -192,27 +199,27 @@ model Post {
       name: "Prisma → Zod",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "prisma",
           config: { label: "Prisma Schema Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "transform",
           config: { label: "Transform Types", convention: "pascalCase" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "zod",
           config: { label: "Zod Output", filename: "prisma-schemas.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -224,7 +231,8 @@ model Post {
     description:
       "Paste a JSON Schema. Get a fully typed TypeScript interface with optional/required fields.",
     category: "schema",
-    free: true,
+    status: "published",
+    pricing: { kind: "free" },
     inputHint: "Paste your JSON Schema...",
     exampleInput: `{
   "title": "User",
@@ -243,27 +251,27 @@ model Post {
       name: "JSON Schema → TypeScript",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "json-schema",
           config: { label: "JSON Schema Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "optimize",
           config: { label: "Optimize Types" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "typescript",
           config: { label: "TypeScript Output", filename: "schema-types.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -275,8 +283,8 @@ model Post {
     description:
       "Paste your GraphQL schema. Get TypeScript interfaces for every type and enum.",
     category: "types",
-    free: false,
-    priceCents: 499,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 499 },
     inputHint: "Paste your GraphQL type definitions...",
     exampleInput: `type User {
   id: ID!
@@ -302,27 +310,27 @@ enum Role {
       name: "GraphQL → TypeScript",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "graphql",
           config: { label: "GraphQL Schema Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "typescript",
           config: { label: "TypeScript Output", filename: "graphql-types.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -334,8 +342,8 @@ enum Role {
     description:
       "Generate Rust structs from SQL DDL with serde support. Maps SQL types to Rust types automatically.",
     category: "database",
-    free: false,
-    priceCents: 499,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 499 },
     inputHint: "Paste CREATE TABLE DDL statements...",
     exampleInput: `CREATE TABLE users (
   id SERIAL PRIMARY KEY,
@@ -347,27 +355,27 @@ enum Role {
       name: "SQL → Rust",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "sql-ddl",
           config: { label: "SQL DDL Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "rust",
           config: { label: "Rust Output", filename: "models.rs" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -379,8 +387,8 @@ enum Role {
     description:
       "Generate Go structs from SQL DDL with JSON tags. Maps SQL types to Go types.",
     category: "database",
-    free: false,
-    priceCents: 499,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 499 },
     inputHint: "Paste CREATE TABLE DDL statements...",
     exampleInput: `CREATE TABLE users (
   id SERIAL PRIMARY KEY,
@@ -392,27 +400,27 @@ enum Role {
       name: "SQL → Go",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "sql-ddl",
           config: { label: "SQL DDL Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "go",
           config: { label: "Go Output", filename: "models.go" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -424,8 +432,8 @@ enum Role {
     description:
       "Generate Python dataclasses from SQL DDL. Includes Optional typing for nullable columns.",
     category: "database",
-    free: false,
-    priceCents: 499,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 499 },
     inputHint: "Paste CREATE TABLE DDL statements...",
     exampleInput: `CREATE TABLE users (
   id SERIAL PRIMARY KEY,
@@ -437,27 +445,27 @@ enum Role {
       name: "SQL → Python",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "sql-ddl",
           config: { label: "SQL DDL Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Schema" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "python",
           config: { label: "Python Output", filename: "models.py" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -469,8 +477,8 @@ enum Role {
     description:
       "Paste an OpenAPI 3.x spec. Get a typed API client with methods for every endpoint.",
     category: "api",
-    free: false,
-    priceCents: 999,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 999 },
     inputHint: "Paste your OpenAPI 3.x JSON spec...",
     exampleInput: `{
   "openapi": "3.0.0",
@@ -504,27 +512,27 @@ enum Role {
       name: "OpenAPI → API Client",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "openapi",
           config: { label: "OpenAPI Spec Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate",
           config: { label: "Validate Spec" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "api-client",
           config: { label: "API Client Output", filename: "api-client.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -536,8 +544,8 @@ enum Role {
     description:
       "Generate React data-fetching hooks for every model in your Prisma schema. Ready-to-use with any REST or tRPC API.",
     category: "database",
-    free: false,
-    priceCents: 799,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 799 },
     inputHint: "Paste your Prisma schema...",
     exampleInput: `model User {
   id    Int    @id @default(autoincrement())
@@ -555,27 +563,27 @@ model Post {
       name: "Prisma → React Hooks",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "prisma",
           config: { label: "Prisma Schema Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "transform",
           config: { label: "Transform Types", convention: "camelCase" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "react-hooks",
           config: { label: "React Hooks Output", filename: "hooks.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -587,8 +595,8 @@ model Post {
     description:
       "Convert existing TypeScript interfaces to Zod schemas. No more writing validation by hand.",
     category: "types",
-    free: false,
-    priceCents: 399,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 399 },
     inputHint: "Paste your TypeScript interfaces or types...",
     exampleInput: `interface User {
   id: number;
@@ -601,27 +609,27 @@ model Post {
       name: "TypeScript → Zod",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "typescript",
           config: { label: "TypeScript Input" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "transform",
           config: { label: "Transform to Zod" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "zod",
           config: { label: "Zod Output", filename: "schemas.ts" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -633,8 +641,8 @@ model Post {
     description:
       "Paste a JSON spec describing your UI. Get a production-ready React component with TypeScript props and Tailwind CSS.",
     category: "schema",
-    free: false,
-    priceCents: 999,
+    status: "published",
+    pricing: { kind: "paid", priceCents: 999 },
     inputHint: "Paste your component spec JSON...",
     exampleInput: `{
   "name": "PricingCard",
@@ -661,34 +669,34 @@ model Post {
       name: "Component Spec → React",
       nodes: [
         {
-          id: "in-1",
+          id: createNodeId("in-1"),
           kind: "input",
           operation: "component-spec",
           config: { label: "Component Spec" },
         },
         {
-          id: "proc-1",
+          id: createNodeId("proc-1"),
           kind: "process",
           operation: "validate-component",
           config: { label: "Validate Spec" },
         },
         {
-          id: "proc-2",
+          id: createNodeId("proc-2"),
           kind: "process",
           operation: "transform",
           config: { label: "Transform to IR", convention: "pascalCase" },
         },
         {
-          id: "out-1",
+          id: createNodeId("out-1"),
           kind: "output",
           operation: "react-component",
           config: { label: "React Component", filename: "Component.tsx" },
         },
       ],
       edges: [
-        { source: "in-1", target: "proc-1" },
-        { source: "proc-1", target: "proc-2" },
-        { source: "proc-2", target: "out-1" },
+        { source: createNodeId("in-1"), target: createNodeId("proc-1") },
+        { source: createNodeId("proc-1"), target: createNodeId("proc-2") },
+        { source: createNodeId("proc-2"), target: createNodeId("out-1") },
       ],
     },
   },
@@ -696,20 +704,25 @@ model Post {
 
 // ─── Lookup ───────────────────────────────────────────────────────────────────
 
-export function getKernel(id: string): KernelTemplate | undefined {
-  return kernels.find((k) => k.id === id);
+export function getPipeline(id: string): Kernel | undefined {
+  return pipelines.find((k) => k.id === id);
 }
 
-export function getKernelsByCategory(
-  category: KernelTemplate["category"],
-): KernelTemplate[] {
-  return kernels.filter((k) => k.category === category);
+export function getPipelinesByCategory(category: PipelineCategory): Kernel[] {
+  return pipelines.filter((k) => k.category === category);
 }
 
-export function getFreeKernels(): KernelTemplate[] {
-  return kernels.filter((k) => k.free);
+export function getFreePipelines(): Kernel[] {
+  return pipelines.filter((k) => k.pricing.kind === "free");
 }
 
-export function getPaidKernels(): KernelTemplate[] {
-  return kernels.filter((k) => !k.free);
+export function getPaidPipelines(): Kernel[] {
+  return pipelines.filter((k) => k.pricing.kind === "paid");
 }
+
+// Legacy aliases for backward compatibility
+export const kernels = pipelines;
+export const getKernel = getPipeline;
+export const getKernelsByCategory = getPipelinesByCategory;
+export const getFreeKernels = getFreePipelines;
+export const getPaidKernels = getPaidPipelines;

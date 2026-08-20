@@ -1,354 +1,588 @@
 import { describe, it, expect } from "vitest";
-import { runOutputStage } from "../stages/output";
-import type { CompilerGraph } from "../types";
+import { runOutputStage as _runOutputStage } from "../stages/output";
+import type { CompilerGraph, CompilerNode, ProcessedIR } from "../types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
+
+const runOutputStage = (
+  node: CompilerNode,
+  ir: ProcessedIR,
+  graph: CompilerGraph,
+  passes: readonly string[],
+) => runEffect(_runOutputStage(node, ir, graph, passes));
 
 function makeGraph(name = "test"): CompilerGraph {
   return { name, nodes: [], edges: [] };
 }
 
 function makeNode(operation: string, config: Record<string, string> = {}) {
-  return { id: "out", kind: "output" as const, operation, config };
-}
-
-function parsedInput(
-  type: string,
-  extra: Record<string, unknown> = {},
-): string {
-  return JSON.stringify({ type, ...extra });
+  return {
+    id: createNodeId("out"),
+    kind: "output" as const,
+    operation,
+    config,
+  } as unknown as CompilerNode;
 }
 
 describe("runOutputStage()", () => {
-  const passes = ["input:sql-ddl"];
+  const passes: string[] = ["input:sql-ddl"];
 
   describe("TypeScript generator", () => {
     it("generates interfaces from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT", "name VARCHAR(100)"] }],
-      });
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: true, isPrimary: false },
+              {
+                name: "name",
+                type: "VARCHAR(100)",
+                nullable: true,
+                isPrimary: false,
+              },
+            ],
+          },
+        ],
+        warnings: [],
+      };
       const result = runOutputStage(
         makeNode("typescript"),
-        input,
-        "",
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.format).toBe("typescript");
-      expect(result.code).toContain("export interface Users");
-      expect(result.code).toContain("id?: number");
-      expect(result.code).toContain("name?: string");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("typescript");
+      expect(result.value.code).toContain("export interface Users");
+      expect(result.value.code).toContain("id?: number");
+      expect(result.value.code).toContain("name?: string");
     });
 
     it("generates interfaces from Prisma", () => {
-      const input = JSON.stringify({
-        type: "prisma",
-        models: [{ name: "Post", fields: ["id Int", "title String"] }],
-        enums: [],
-      });
-      const result = runOutputStage(
-        makeNode("typescript"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
-
-      expect(result.code).toContain("export interface Post");
-      expect(result.code).toContain("id: number");
-    });
-
-    it("generates enums+interfaces from GraphQL", () => {
-      const input = JSON.stringify({
-        type: "graphql",
-        types: [
-          { name: "Status", kind: "enum", fields: ["ACTIVE", "INACTIVE"] },
-          { name: "User", kind: "object", fields: ["id: ID!"] },
+      const ir: ProcessedIR = {
+        kind: "prisma",
+        models: [
+          {
+            name: "Post",
+            fields: [
+              {
+                name: "id",
+                type: "Int",
+                nullable: false,
+                isArray: false,
+                isId: true,
+              },
+              {
+                name: "title",
+                type: "String",
+                nullable: false,
+                isArray: false,
+                isId: false,
+              },
+            ],
+          },
         ],
-      });
+        enums: [],
+        warnings: [],
+      };
       const result = runOutputStage(
         makeNode("typescript"),
-        input,
-        "",
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.code).toContain("export enum Status");
-      expect(result.code).toContain("export interface User");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.code).toContain("export interface Post");
+      expect(result.value.code).toContain("id: number");
+      expect(result.value.code).toContain("title: string");
     });
 
-    it("generates interface from JSON Schema", () => {
-      const input = JSON.stringify({
-        type: "json-schema",
+    it("generates interfaces from JSON Schema", () => {
+      const ir: ProcessedIR = {
+        kind: "json-schema",
         schema: {
           title: "User",
-          properties: { name: { type: "string" } },
-          required: ["name"],
+          properties: [
+            { name: "id", type: "number", isArray: false },
+            { name: "email", type: "string", isArray: false },
+          ],
+          required: ["id", "email"],
         },
-      });
+        optimized: false,
+        warnings: [],
+      };
       const result = runOutputStage(
-        makeNode("typescript"),
-        input,
-        "",
+        makeNode("typescript", { filename: "user-types.ts" }),
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.code).toContain("export interface User");
-      expect(result.code).toContain("name: string");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.filename).toBe("user-types.ts");
+      expect(result.value.code).toContain("export interface User");
+      expect(result.value.code).toContain("id: number");
+      expect(result.value.code).toContain("email: string");
     });
 
-    it("generates APIResponses from OpenAPI", () => {
-      const input = JSON.stringify({
-        type: "openapi",
-        paths: { "/users": { get: {} } },
-      });
+    it("generates enums from GraphQL", () => {
+      const ir: ProcessedIR = {
+        kind: "graphql",
+        types: [
+          {
+            name: "Role",
+            kind: "enum",
+            fields: [
+              { name: "ADMIN", type: "ADMIN", required: true },
+              { name: "USER", type: "USER", required: true },
+            ],
+          },
+          {
+            name: "User",
+            kind: "object",
+            fields: [
+              { name: "id", type: "ID", required: true },
+              { name: "role", type: "Role", required: true },
+            ],
+          },
+        ],
+        warnings: [],
+      };
       const result = runOutputStage(
         makeNode("typescript"),
-        input,
-        "",
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.code).toContain("export interface APIResponses");
-      expect(result.code).toContain("GET /users");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.code).toContain("export enum Role");
+      expect(result.value.code).toContain("export interface User");
     });
   });
 
   describe("Zod generator", () => {
-    it("generates z.object from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT"] }],
-      });
-      const result = runOutputStage(
-        makeNode("zod"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
+    it("generates Zod schemas from SQL", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+              {
+                name: "email",
+                type: "VARCHAR(100)",
+                nullable: false,
+                isPrimary: false,
+              },
+            ],
+          },
+        ],
+        warnings: [],
+      };
+      const result = runOutputStage(makeNode("zod"), ir, makeGraph(), passes);
 
-      expect(result.code).toContain("z.object");
-      expect(result.code).toContain("z.number().int()");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.code).toContain('import { z } from "zod"');
+      expect(result.value.code).toContain(
+        "export const UsersSchema = z.object({",
+      );
+      expect(result.value.code).toContain("z.number().int()");
+      expect(result.value.code).toContain("z.string()");
     });
 
-    it("generates z.object from Prisma", () => {
-      const input = JSON.stringify({
-        type: "prisma",
-        models: [{ name: "Post", fields: ["title String"] }],
-      });
+    it("generates Zod schemas from Prisma", () => {
+      const ir: ProcessedIR = {
+        kind: "prisma",
+        models: [
+          {
+            name: "User",
+            fields: [
+              {
+                name: "email",
+                type: "String",
+                nullable: false,
+                isArray: false,
+                isId: false,
+              },
+            ],
+          },
+        ],
+        enums: [],
+        warnings: [],
+      };
       const result = runOutputStage(
-        makeNode("zod"),
-        input,
-        "",
+        makeNode("zod", { filename: "schemas.ts" }),
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.code).toContain("z.object");
-      expect(result.code).toContain("z.string()");
-    });
-
-    it("falls back to z.unknown() for unknown input", () => {
-      const result = runOutputStage(
-        makeNode("zod"),
-        JSON.stringify({ type: "unknown" }),
-        "",
-        makeGraph(),
-        passes,
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.filename).toBe("schemas.ts");
+      expect(result.value.code).toContain(
+        "export const UserSchema = z.object({",
       );
-
-      expect(result.code).toContain("z.unknown()");
-    });
-  });
-
-  describe("SQL generator", () => {
-    it("generates CREATE TABLE from Prisma", () => {
-      const input = JSON.stringify({
-        type: "prisma",
-        models: [{ name: "User", fields: ["id Int @id", "name String"] }],
-      });
-      const result = runOutputStage(
-        makeNode("sql"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
-
-      expect(result.format).toBe("sql");
-      expect(result.code).toContain("CREATE TABLE User");
-      expect(result.code).toContain("PRIMARY KEY");
-    });
-
-    it("generates CREATE TABLE from JSON Schema", () => {
-      const input = JSON.stringify({
-        type: "json-schema",
-        schema: { title: "Product", properties: { name: { type: "string" } } },
-      });
-      const result = runOutputStage(
-        makeNode("sql"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
-
-      expect(result.code).toContain("CREATE TABLE");
-    });
-  });
-
-  describe("React Hooks generator", () => {
-    it("generates useXxx() hook pattern from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT"] }],
-      });
-      const result = runOutputStage(
-        makeNode("react-hooks"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
-
-      expect(result.code).toContain("export function useUsers()");
-      expect(result.code).toContain("useState");
-      expect(result.code).toContain("useCallback");
-    });
-  });
-
-  describe("API Client generator", () => {
-    it("generates typed functions per endpoint from OpenAPI", () => {
-      const input = JSON.stringify({
-        type: "openapi",
-        paths: { "/users": { get: { operationId: "listUsers" } } },
-      });
-      const result = runOutputStage(
-        makeNode("api-client"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
-
-      expect(result.code).toContain("export async function listUsers");
-      expect(result.code).toContain('method: "GET"');
     });
   });
 
   describe("Rust generator", () => {
-    it("generates pub struct with derives from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT", "name VARCHAR(100)"] }],
-      });
-      const result = runOutputStage(
-        makeNode("rust"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
+    it("generates Rust structs from SQL", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "SERIAL", nullable: false, isPrimary: true },
+              { name: "name", type: "TEXT", nullable: true, isPrimary: false },
+            ],
+          },
+        ],
+        warnings: [],
+      };
+      const result = runOutputStage(makeNode("rust"), ir, makeGraph(), passes);
 
-      expect(result.format).toBe("rust");
-      expect(result.code).toContain(
-        "#[derive(Debug, Clone, Serialize, Deserialize)]",
-      );
-      expect(result.code).toContain("pub struct Users");
-      expect(result.code).toContain("pub id: Option<i32>");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("rust");
+      expect(result.value.code).toContain("pub struct Users");
+      expect(result.value.code).toContain("pub id: i32");
+      expect(result.value.code).toContain("pub name: Option<String>");
     });
   });
 
   describe("Go generator", () => {
-    it("generates type Xxx struct with json tags from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT"] }],
-      });
-      const result = runOutputStage(
-        makeNode("go"),
-        input,
-        "",
-        makeGraph(),
-        passes,
-      );
+    it("generates Go structs from SQL", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "SERIAL", nullable: false, isPrimary: true },
+              {
+                name: "user_name",
+                type: "VARCHAR(100)",
+                nullable: true,
+                isPrimary: false,
+              },
+            ],
+          },
+        ],
+        warnings: [],
+      };
+      const result = runOutputStage(makeNode("go"), ir, makeGraph(), passes);
 
-      expect(result.format).toBe("go");
-      expect(result.code).toContain("type Users struct");
-      expect(result.code).toContain('json:"id"');
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("go");
+      expect(result.value.code).toContain("type Users struct");
+      expect(result.value.code).toContain('Id int `json:"id"`');
     });
   });
 
   describe("Python generator", () => {
-    it("generates @dataclass class Xxx from SQL", () => {
-      const input = parsedInput("sql-ddl", {
-        tables: [{ name: "users", columns: ["id INT"] }],
-      });
+    it("generates Python dataclasses from SQL", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "users",
+            columns: [
+              { name: "id", type: "SERIAL", nullable: false, isPrimary: true },
+              { name: "name", type: "TEXT", nullable: true, isPrimary: false },
+            ],
+          },
+        ],
+        warnings: [],
+      };
       const result = runOutputStage(
         makeNode("python"),
-        input,
-        "",
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.format).toBe("python");
-      expect(result.code).toContain("@dataclass");
-      expect(result.code).toContain("class Users");
-      expect(result.code).toContain("Optional[int]");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("python");
+      expect(result.value.code).toContain("@dataclass");
+      expect(result.value.code).toContain("class Users:");
+      expect(result.value.code).toContain("id: int");
+    });
+  });
+
+  describe("React Hooks generator", () => {
+    it("generates hooks from SQL", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "posts",
+            columns: [
+              { name: "id", type: "SERIAL", nullable: false, isPrimary: true },
+            ],
+          },
+        ],
+        warnings: [],
+      };
+      const result = runOutputStage(
+        makeNode("react-hooks"),
+        ir,
+        makeGraph(),
+        passes,
+      );
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("typescript");
+      expect(result.value.code).toContain("export function usePosts()");
+      expect(result.value.code).toContain("useState<Posts[]>");
+      expect(result.value.code).toContain('fetch("/api/posts")');
+    });
+  });
+
+  describe("API Client generator", () => {
+    it("generates typed client from OpenAPI", () => {
+      const ir: ProcessedIR = {
+        kind: "openapi",
+        paths: [
+          {
+            path: "/pets",
+            methods: [
+              { method: "GET", operationId: "listPets" },
+              { method: "POST", operationId: "createPet" },
+            ],
+          },
+        ],
+        schemas: [],
+        warnings: [],
+      };
+      const result = runOutputStage(
+        makeNode("api-client"),
+        ir,
+        makeGraph(),
+        passes,
+      );
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("typescript");
+      expect(result.value.code).toContain("export async function listPets");
+      expect(result.value.code).toContain("export async function createPet");
+      expect(result.value.code).toContain("BASE_URL");
+    });
+  });
+
+  describe("SQL generator", () => {
+    it("generates SQL from Prisma", () => {
+      const ir: ProcessedIR = {
+        kind: "prisma",
+        models: [
+          {
+            name: "User",
+            fields: [
+              {
+                name: "id",
+                type: "Int",
+                nullable: false,
+                isArray: false,
+                isId: true,
+              },
+              {
+                name: "email",
+                type: "String",
+                nullable: false,
+                isArray: false,
+                isId: false,
+              },
+            ],
+          },
+        ],
+        enums: [],
+        warnings: [],
+      };
+      const result = runOutputStage(makeNode("sql"), ir, makeGraph(), passes);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("sql");
+      expect(result.value.code).toContain("CREATE TABLE User");
+      expect(result.value.code).toContain("id INTEGER PRIMARY KEY");
+      expect(result.value.code).toContain("email TEXT NOT NULL");
     });
   });
 
   describe("JSON generator", () => {
-    it("round-trips parsed data", () => {
-      const data = { type: "sql-ddl", tables: [{ name: "t" }] };
+    it("passes through IR as JSON", () => {
+      const ir: ProcessedIR = {
+        kind: "json-schema",
+        schema: {
+          title: "Test",
+          properties: [{ name: "id", type: "number", isArray: false }],
+          required: ["id"],
+        },
+        optimized: false,
+        warnings: [],
+      };
+      const result = runOutputStage(makeNode("json"), ir, makeGraph(), passes);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.format).toBe("json");
+      expect(result.value.code).toContain('"title": "Test"');
+    });
+  });
+
+  describe("Stats and metadata", () => {
+    it("reports node count from graph", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [{ name: "t", columns: [] }],
+        warnings: [],
+      };
+      const graph: CompilerGraph = {
+        name: "test",
+        nodes: [
+          {
+            id: createNodeId("n1"),
+            kind: "input",
+            operation: "sql-ddl",
+            config: { label: "in" },
+          } as unknown as CompilerNode,
+          {
+            id: createNodeId("n2"),
+            kind: "output",
+            operation: "typescript",
+            config: { label: "out", filename: "out.ts" },
+          } as unknown as CompilerNode,
+        ],
+        edges: [],
+      };
+
+      const result = runOutputStage(makeNode("typescript"), ir, graph, passes);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.stats.nodeCount).toBe(2);
+    });
+
+    it("includes passes from previous stages", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [{ name: "t", columns: [] }],
+        warnings: [],
+      };
+      const allPasses = [
+        "input:sql-ddl",
+        "process:validate",
+        "process:transform",
+      ];
+
       const result = runOutputStage(
-        makeNode("json"),
-        JSON.stringify(data),
-        "",
+        makeNode("typescript"),
+        ir,
+        makeGraph(),
+        allPasses,
+      );
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.stats.passes).toEqual(allPasses);
+    });
+
+    it("counts output lines", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [
+          {
+            name: "t",
+            columns: [
+              { name: "id", type: "INT", nullable: false, isPrimary: true },
+            ],
+          },
+        ],
+        warnings: [],
+      };
+
+      const result = runOutputStage(
+        makeNode("typescript"),
+        ir,
         makeGraph(),
         passes,
       );
 
-      expect(result.format).toBe("json");
-      expect(JSON.parse(result.code)).toEqual(data);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.stats.outputLines).toBeGreaterThan(0);
     });
   });
 
-  it("returns .txt extension with input for unknown format", () => {
-    const result = runOutputStage(
-      makeNode("unknown-fmt"),
-      "raw code",
-      "raw",
-      makeGraph(),
-      passes,
-    );
+  describe("Edge cases", () => {
+    it("handles SQL with no tables", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [],
+        warnings: ["No tables found"],
+      };
 
-    expect(result.format).toBe("text");
-    expect(result.code).toBe("raw code");
-    expect(result.filename).toBe("output.txt");
-  });
+      const result = runOutputStage(
+        makeNode("typescript"),
+        ir,
+        makeGraph(),
+        passes,
+      );
 
-  it("uses config.filename when provided", () => {
-    const result = runOutputStage(
-      makeNode("typescript", { filename: "custom.ts" }),
-      parsedInput("sql-ddl", { tables: [{ name: "t", columns: [] }] }),
-      "",
-      makeGraph(),
-      passes,
-    );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.code).toContain("Generated by Valoric");
+    });
 
-    expect(result.filename).toBe("custom.ts");
-  });
+    it("handles empty columns", () => {
+      const ir: ProcessedIR = {
+        kind: "sql-ddl",
+        tables: [{ name: "empty_table", columns: [] }],
+        warnings: [],
+      };
 
-  it("includes passes in stats", () => {
-    const result = runOutputStage(
-      makeNode("typescript"),
-      parsedInput("sql-ddl", { tables: [{ name: "t", columns: [] }] }),
-      "",
-      makeGraph(),
-      ["input:sql-ddl", "process:validate"],
-    );
+      const result = runOutputStage(
+        makeNode("typescript"),
+        ir,
+        makeGraph(),
+        passes,
+      );
 
-    expect(result.stats.passes).toEqual(["input:sql-ddl", "process:validate"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.code).toContain("export interface EmptyTable");
+    });
+
+    it("generates fallback for unsupported format combination", () => {
+      const ir: ProcessedIR = {
+        kind: "typescript",
+        interfaces: [],
+        types: [],
+        warnings: [],
+      };
+
+      const result = runOutputStage(makeNode("rust"), ir, makeGraph(), passes);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      // Rust generator doesn't handle typescript IR — should still produce output
+      expect(result.value.format).toBe("rust");
+    });
   });
 });

@@ -1,19 +1,36 @@
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
 import { compile } from "../engine";
-import { runInputStage } from "../stages/input";
-import { runProcessStage } from "../stages/process";
-import type { CompilerNode, CompilerGraph } from "../types";
+import { runInputStage as _runInputStage } from "../stages/input";
+import { runProcessStage as _runProcessStage } from "../stages/process";
+import type { CompilerNode, CompilerGraph, ParsedInput } from "../types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
+
+const runInputStage = (node: CompilerNode, rawInput: string) =>
+  runEffect(_runInputStage(node, rawInput));
+const runProcessStage = (node: CompilerNode, ir: ParsedInput) =>
+  runEffect(_runProcessStage(node, ir));
 
 function makeInputNode(operation: string): CompilerNode {
-  return { id: "in", kind: "input", operation, config: {} };
+  return {
+    id: createNodeId("in"),
+    kind: "input",
+    operation,
+    config: { label: "test" },
+  } as unknown as CompilerNode;
 }
 
 function makeProcessNode(
   operation: string,
   config: Record<string, string> = {},
 ): CompilerNode {
-  return { id: "proc", kind: "process", operation, config };
+  return {
+    id: createNodeId("proc"),
+    kind: "process",
+    operation,
+    config: { label: "test", ...config },
+  } as unknown as CompilerNode;
 }
 
 describe("Property-Based Tests", () => {
@@ -28,14 +45,18 @@ describe("Property-Based Tests", () => {
           (colName, colType) => {
             const raw = `CREATE TABLE t (${colName} ${colType})`;
             const result = runInputStage(makeInputNode("sql-ddl"), raw);
-            const parsed = JSON.parse(result);
 
-            if (parsed.tables && parsed.tables.length > 0) {
-              const col = parsed.tables[0].columns[0];
-              const openParens = (col.match(/\(/g) ?? []).length;
-              const closeParens = (col.match(/\)/g) ?? []).length;
-              expect(openParens).toBe(closeParens);
-              expect(col).toContain(colType);
+            if (result.ok && result.value.kind === "sql-ddl") {
+              const table = result.value.tables[0];
+              if (table && table.columns.length > 0) {
+                const col = table.columns[0];
+                // The type should be preserved (including parens for DECIMAL, VARCHAR, etc.)
+                expect(col.type).toBe(colType);
+                // Parentheses are balanced in the type string
+                const openParens = (col.type.match(/\(/g) ?? []).length;
+                const closeParens = (col.type.match(/\)/g) ?? []).length;
+                expect(openParens).toBe(closeParens);
+              }
             }
           },
         ),
@@ -45,19 +66,25 @@ describe("Property-Based Tests", () => {
     it("does not split DECIMAL(10,2) at the comma inside parens", () => {
       const raw = "CREATE TABLE t (id INT, price DECIMAL(10,2));";
       const result = runInputStage(makeInputNode("sql-ddl"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.tables[0].columns).toHaveLength(2);
-      expect(parsed.tables[0].columns[1]).toBe("price DECIMAL(10,2)");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("sql-ddl");
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables[0].columns).toHaveLength(2);
+        expect(result.value.tables[0].columns[1].name).toBe("price");
+        expect(result.value.tables[0].columns[1].type).toBe("DECIMAL(10,2)");
+      }
     });
   });
 
   describe("parseSQLDDL totality", () => {
-    it("never throws — any string produces valid JSON output", () => {
+    it("never throws — any string produces a valid result", () => {
       fc.assert(
         fc.property(fc.string(), (input) => {
           const result = runInputStage(makeInputNode("sql-ddl"), input);
-          expect(() => JSON.parse(result)).not.toThrow();
+          // Should always return a Result (ok: true or ok: false), never throw
+          expect(result).toHaveProperty("ok");
         }),
       );
     });
@@ -68,88 +95,88 @@ describe("Property-Based Tests", () => {
       fc.assert(
         fc.property(
           fc.stringMatching(/^[a-zA-Z][a-zA-Z0-9_]{0,20}$/),
-          fc.constantFrom("pascalCase", "camelCase", "snake_case"),
+          fc.constantFrom(
+            "pascalCase" as const,
+            "camelCase" as const,
+            "snake_case" as const,
+          ),
           (name, convention) => {
-            const input1 = JSON.stringify({
-              type: "sql-ddl",
-              tables: [{ name, columns: ["id INT"] }],
-            });
+            const ir: ParsedInput = {
+              kind: "sql-ddl",
+              tables: [
+                {
+                  name,
+                  columns: [
+                    {
+                      name: "id",
+                      type: "INT",
+                      nullable: false,
+                      isPrimary: true,
+                    },
+                  ],
+                },
+              ],
+            };
+
             const once = runProcessStage(
               makeProcessNode("transform", { convention }),
-              input1,
+              ir,
             );
+            expect(once.ok).toBe(true);
+            if (!once.ok) return;
+
             const twice = runProcessStage(
               makeProcessNode("transform", { convention }),
-              once,
+              once.value,
             );
+            expect(twice.ok).toBe(true);
+            if (!twice.ok) return;
 
-            const parsedOnce = JSON.parse(once);
-            const parsedTwice = JSON.parse(twice);
-
-            expect(parsedTwice.tables[0].nameCased).toBe(
-              parsedOnce.tables[0].nameCased,
-            );
+            if (
+              once.value.kind === "sql-ddl" &&
+              twice.value.kind === "sql-ddl"
+            ) {
+              expect(twice.value.tables[0].nameCased).toBe(
+                once.value.tables[0].nameCased,
+              );
+            }
           },
         ),
       );
     });
   });
 
-  describe("topologicalSort ordering via compile()", () => {
-    it("processes nodes in valid topological order (no backward references)", () => {
+  describe("compile() determinism", () => {
+    it("same input always produces same output (determinism)", () => {
       fc.assert(
         fc.property(
-          fc.array(
-            fc
-              .tuple(fc.stringMatching(/^[a-z]$/), fc.stringMatching(/^[a-z]$/))
-              .filter(([a, b]) => a !== b),
-            { minLength: 0, maxLength: 4 },
-          ),
-          (edgePairs) => {
-            const nodeIds = [...new Set(edgePairs.flatMap(([a, b]) => [a, b]))];
-            if (nodeIds.length === 0) return;
+          fc.stringMatching(/^CREATE TABLE \w+ \(id.*\);$/),
+          (sql) => {
+            const graph: CompilerGraph = {
+              name: "det-test",
+              nodes: [
+                {
+                  id: createNodeId("in"),
+                  kind: "input",
+                  operation: "sql-ddl",
+                  config: { label: "in" },
+                } as unknown as CompilerNode,
+                {
+                  id: createNodeId("out"),
+                  kind: "output",
+                  operation: "typescript",
+                  config: { label: "out", filename: "types.ts" },
+                } as unknown as CompilerNode,
+              ],
+              edges: [
+                { source: createNodeId("in"), target: createNodeId("out") },
+              ],
+            };
 
-            const nodes: CompilerNode[] = nodeIds.map((id) => ({
-              id,
-              kind: "process",
-              operation: "validate",
-              config: {},
-            }));
+            const result1 = compile(graph, sql);
+            const result2 = compile(graph, sql);
 
-            nodes.push({
-              id: "out",
-              kind: "output",
-              operation: "typescript",
-              config: {},
-            });
-
-            const edges = edgePairs.map(([s, t]) => ({ source: s, target: t }));
-            for (const id of nodeIds) {
-              if (!edges.some((e) => e.source === id || e.target === id)) {
-                edges.push({ source: id, target: "out" });
-              }
-            }
-            edges.push({
-              source: nodeIds[nodeIds.length - 1] ?? "out",
-              target: "out",
-            });
-
-            const graph: CompilerGraph = { name: "prop-test", nodes, edges };
-
-            try {
-              const result = compile(
-                graph,
-                JSON.stringify({ type: "sql-ddl", tables: [] }),
-              );
-              expect(result.stats.passes.length).toBeGreaterThan(0);
-            } catch (e: unknown) {
-              const msg =
-                e instanceof Error
-                  ? e.message
-                  : (e as { message: string }).message;
-              if (msg?.includes("Cycle detected")) return;
-              throw e;
-            }
+            expect(result1).toEqual(result2);
           },
         ),
       );

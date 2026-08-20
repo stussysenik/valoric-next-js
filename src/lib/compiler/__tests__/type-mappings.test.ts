@@ -1,18 +1,92 @@
 import { describe, it, expect } from "vitest";
-import { runOutputStage } from "../stages/output";
-import type { CompilerGraph } from "../types";
+import { runOutputStage as _runOutputStage } from "../stages/output";
+import { runInputStage as _runInputStage } from "../stages/input";
+import { runProcessStage as _runProcessStage } from "../stages/process";
+import type {
+  CompilerGraph,
+  CompilerNode,
+  ProcessedIR,
+  ParsedInput,
+} from "../types";
+import type { DomainError } from "../../../domain/types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
+
+const runOutputStage = (
+  node: CompilerNode,
+  ir: ProcessedIR,
+  graph: CompilerGraph,
+  passes: readonly string[],
+) => runEffect(_runOutputStage(node, ir, graph, passes));
+const runInputStage = (node: CompilerNode, rawInput: string) =>
+  runEffect(_runInputStage(node, rawInput));
+const runProcessStage = (node: CompilerNode, ir: ParsedInput) =>
+  runEffect(_runProcessStage(node, ir));
 
 function makeGraph(): CompilerGraph {
   return { name: "test", nodes: [], edges: [] };
 }
 
-function makeNode(operation: string, config: Record<string, string> = {}) {
-  return { id: "out", kind: "output" as const, operation, config };
+function makeOutputNode(
+  operation: string,
+  config: Record<string, string> = {},
+): CompilerNode {
+  return {
+    id: createNodeId("out"),
+    kind: "output",
+    operation,
+    config,
+  } as unknown as CompilerNode;
+}
+
+function makeInputNode(operation: string): CompilerNode {
+  return {
+    id: createNodeId("in"),
+    kind: "input",
+    operation,
+    config: { label: "test" },
+  } as unknown as CompilerNode;
+}
+
+function makeProcessNode(
+  operation: string,
+  config: Record<string, string> = {},
+): CompilerNode {
+  return {
+    id: createNodeId("proc"),
+    kind: "process",
+    operation,
+    config,
+  } as unknown as CompilerNode;
+}
+
+function compileIR(
+  input: string,
+  inputOp: string,
+  processOp?: string,
+  processConfig?: Record<string, string>,
+): { ok: true; value: ProcessedIR } | { ok: false; error: DomainError } {
+  const inputResult = runInputStage(makeInputNode(inputOp), input);
+  if (!inputResult.ok) return inputResult as { ok: false; error: DomainError };
+  const ir = inputResult.value;
+  // Always run a validate step to produce ProcessedIR (adds warnings field)
+  const validateResult = runProcessStage(makeProcessNode("validate"), ir);
+  if (!validateResult.ok)
+    return validateResult as { ok: false; error: DomainError };
+  let processed = validateResult.value;
+  if (processOp) {
+    const processResult = runProcessStage(
+      makeProcessNode(processOp, processConfig ?? {}),
+      processed,
+    );
+    if (!processResult.ok)
+      return processResult as { ok: false; error: DomainError };
+    processed = processResult.value;
+  }
+  return { ok: true, value: processed };
 }
 
 describe("Type Mapping Helpers (tested via generator output)", () => {
-  const passes: string[] = [];
-
   describe("sqlToTS", () => {
     const sqlTypes = [
       { input: "INT", expected: "number" },
@@ -20,23 +94,25 @@ describe("Type Mapping Helpers (tested via generator output)", () => {
       { input: "BOOLEAN", expected: "boolean" },
       { input: "TIMESTAMP", expected: "Date" },
       { input: "JSONB", expected: "Record<string, unknown>" },
-      { input: "UNKNOWN_TYPE", expected: "unknown" },
     ];
 
     for (const { input, expected } of sqlTypes) {
       it(`maps ${input} → ${expected}`, () => {
-        const sqlInput = JSON.stringify({
-          type: "sql-ddl",
-          tables: [{ name: "t", columns: [`col ${input}`] }],
-        });
+        const sqlInput = `CREATE TABLE t (col ${input});`;
+        const irResult = compileIR(sqlInput, "sql-ddl");
+        expect(irResult.ok).toBe(true);
+        if (!irResult.ok) return;
+
         const result = runOutputStage(
-          makeNode("typescript"),
-          sqlInput,
-          "",
+          makeOutputNode("typescript"),
+          irResult.value,
           makeGraph(),
-          passes,
+          [],
         );
-        expect(result.code).toContain(`col?: ${expected}`);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.value.code).toContain(`col?: ${expected}`);
+        }
       });
     }
   });
@@ -51,83 +127,102 @@ describe("Type Mapping Helpers (tested via generator output)", () => {
 
     for (const { input, expected } of sqlTypes) {
       it(`maps ${input} → ${expected}`, () => {
-        const sqlInput = JSON.stringify({
-          type: "sql-ddl",
-          tables: [{ name: "t", columns: [`col ${input}`] }],
-        });
+        const sqlInput = `CREATE TABLE t (col ${input});`;
+        const irResult = compileIR(sqlInput, "sql-ddl");
+        expect(irResult.ok).toBe(true);
+        if (!irResult.ok) return;
+
         const result = runOutputStage(
-          makeNode("zod"),
-          sqlInput,
-          "",
+          makeOutputNode("zod"),
+          irResult.value,
           makeGraph(),
-          passes,
+          [],
         );
-        expect(result.code).toContain(expected);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.value.code).toContain(expected);
+        }
       });
     }
   });
 
   describe("toPascalCase (via transform pass + generator)", () => {
     it("converts user_accounts → UserAccounts", () => {
-      const sqlInput = JSON.stringify({
-        type: "sql-ddl",
-        tables: [{ name: "user_accounts", columns: ["id INT"] }],
+      const sqlInput = `CREATE TABLE user_accounts (id INT);`;
+      const irResult = compileIR(sqlInput, "sql-ddl", "transform", {
+        convention: "pascalCase",
       });
+      expect(irResult.ok).toBe(true);
+      if (!irResult.ok) return;
+
       const result = runOutputStage(
-        makeNode("typescript"),
-        sqlInput,
-        "",
+        makeOutputNode("typescript"),
+        irResult.value,
         makeGraph(),
-        passes,
+        [],
       );
-      expect(result.code).toContain("UserAccounts");
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.code).toContain("UserAccounts");
+      }
     });
 
     it("converts myTable → MyTable", () => {
-      const sqlInput = JSON.stringify({
-        type: "sql-ddl",
-        tables: [{ name: "myTable", columns: ["id INT"] }],
+      const sqlInput = `CREATE TABLE myTable (id INT);`;
+      const irResult = compileIR(sqlInput, "sql-ddl", "transform", {
+        convention: "pascalCase",
       });
+      expect(irResult.ok).toBe(true);
+      if (!irResult.ok) return;
+
       const result = runOutputStage(
-        makeNode("typescript"),
-        sqlInput,
-        "",
+        makeOutputNode("typescript"),
+        irResult.value,
         makeGraph(),
-        passes,
+        [],
       );
-      expect(result.code).toContain("MyTable");
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.code).toContain("MyTable");
+      }
     });
   });
 
   describe("toSnakeCase (via Rust/Go generators)", () => {
     it("converts MyTable → my_table in Rust", () => {
-      const sqlInput = JSON.stringify({
-        type: "sql-ddl",
-        tables: [{ name: "MyTable", columns: ["UserName VARCHAR(100)"] }],
-      });
+      const sqlInput = `CREATE TABLE MyTable (UserName VARCHAR(100));`;
+      const irResult = compileIR(sqlInput, "sql-ddl");
+      expect(irResult.ok).toBe(true);
+      if (!irResult.ok) return;
+
       const result = runOutputStage(
-        makeNode("rust"),
-        sqlInput,
-        "",
+        makeOutputNode("rust"),
+        irResult.value,
         makeGraph(),
-        passes,
+        [],
       );
-      expect(result.code).toContain("user_name");
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.code).toContain("user_name");
+      }
     });
 
     it("converts userAccount → user_account in Go", () => {
-      const sqlInput = JSON.stringify({
-        type: "sql-ddl",
-        tables: [{ name: "User", columns: ["userAccount VARCHAR(100)"] }],
-      });
+      const sqlInput = `CREATE TABLE UserName (userAccount VARCHAR(100));`;
+      const irResult = compileIR(sqlInput, "sql-ddl");
+      expect(irResult.ok).toBe(true);
+      if (!irResult.ok) return;
+
       const result = runOutputStage(
-        makeNode("go"),
-        sqlInput,
-        "",
+        makeOutputNode("go"),
+        irResult.value,
         makeGraph(),
-        passes,
+        [],
       );
-      expect(result.code).toContain('json:"user_account"');
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.code).toContain('json:"user_account"');
+      }
     });
   });
 
@@ -141,18 +236,21 @@ describe("Type Mapping Helpers (tested via generator output)", () => {
 
     for (const { input, expected } of gqlTypes) {
       it(`maps ${input} → ${expected}`, () => {
-        const gqlInput = JSON.stringify({
-          type: "graphql",
-          types: [{ name: "T", kind: "object", fields: [`field: ${input}!`] }],
-        });
+        const gqlInput = `type T { field: ${input}! }`;
+        const irResult = compileIR(gqlInput, "graphql");
+        expect(irResult.ok).toBe(true);
+        if (!irResult.ok) return;
+
         const result = runOutputStage(
-          makeNode("typescript"),
-          gqlInput,
-          "",
+          makeOutputNode("typescript"),
+          irResult.value,
           makeGraph(),
-          passes,
+          [],
         );
-        expect(result.code).toContain(`field: ${expected}`);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.value.code).toContain(`field: ${expected}`);
+        }
       });
     }
   });

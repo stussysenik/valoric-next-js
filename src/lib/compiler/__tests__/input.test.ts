@@ -1,12 +1,22 @@
 import { describe, it, expect } from "vitest";
-import { runInputStage } from "../stages/input";
+import { runInputStage as _runInputStage } from "../stages/input";
 import type { CompilerNode } from "../types";
+import { createNodeId } from "../../../domain/types";
+import { runEffect } from "./runEffect";
+
+const runInputStage = (node: CompilerNode, rawInput: string) =>
+  runEffect(_runInputStage(node, rawInput));
 
 function makeNode(
   operation: string,
   config: Record<string, string> = {},
 ): CompilerNode {
-  return { id: "test", kind: "input", operation, config };
+  return {
+    id: createNodeId("test"),
+    kind: "input",
+    operation,
+    config: { label: "test", ...config },
+  } as unknown as CompilerNode;
 }
 
 describe("runInputStage()", () => {
@@ -14,159 +24,284 @@ describe("runInputStage()", () => {
     it("extracts table names and columns", () => {
       const raw = "CREATE TABLE users (id INT, name VARCHAR(100));";
       const result = runInputStage(makeNode("sql-ddl"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.type).toBe("sql-ddl");
-      expect(parsed.tables).toHaveLength(1);
-      expect(parsed.tables[0].name).toBe("users");
-      expect(parsed.tables[0].columns).toEqual(["id INT", "name VARCHAR(100)"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("sql-ddl");
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables).toHaveLength(1);
+        expect(result.value.tables[0].name).toBe("users");
+        expect(result.value.tables[0].columns).toHaveLength(2);
+      }
     });
 
     it("handles IF NOT EXISTS", () => {
       const raw = "CREATE TABLE IF NOT EXISTS posts (id INT);";
       const result = runInputStage(makeNode("sql-ddl"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.tables[0].name).toBe("posts");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables[0].name).toBe("posts");
+      }
     });
 
-    it("skips CONSTRAINT/PRIMARY/FOREIGN/INDEX lines", () => {
-      const raw = `CREATE TABLE orders (
-        id INT,
-        user_id INT,
-        PRIMARY KEY (id),
-        FOREIGN KEY (user_id) REFERENCES users(id),
-        CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES users(id)
-      );`;
+    it("handles multiple tables", () => {
+      const raw = `
+        CREATE TABLE users (id INT);
+        CREATE TABLE posts (id INT);
+      `;
       const result = runInputStage(makeNode("sql-ddl"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.tables[0].columns).toEqual(["id INT", "user_id INT"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables).toHaveLength(2);
+        expect(result.value.tables[0].name).toBe("users");
+        expect(result.value.tables[1].name).toBe("posts");
+      }
     });
 
-    it("handles DECIMAL(10,2) parentheses-aware column splitting", () => {
-      const raw = "CREATE TABLE products (id INT, price DECIMAL(10,2));";
+    it("respects nullable and primary key flags", () => {
+      const raw =
+        "CREATE TABLE t (id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, bio TEXT);";
       const result = runInputStage(makeNode("sql-ddl"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.tables[0].columns).toHaveLength(2);
-      expect(parsed.tables[0].columns[1]).toBe("price DECIMAL(10,2)");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        const cols = result.value.tables[0].columns;
+        expect(cols[0].isPrimary).toBe(true);
+        expect(cols[0].nullable).toBe(false);
+        expect(cols[1].nullable).toBe(false); // NOT NULL
+        expect(cols[2].nullable).toBe(true); // nullable
+      }
     });
 
-    it("returns graceful fallback on invalid input", () => {
-      const result = runInputStage(makeNode("sql-ddl"), "not sql at all");
-      const parsed = JSON.parse(result);
+    it("handles empty input gracefully", () => {
+      const result = runInputStage(makeNode("sql-ddl"), "");
 
-      expect(parsed.type).toBe("sql-ddl");
-      expect(parsed.tables).toEqual([]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "sql-ddl") {
+        expect(result.value.tables).toHaveLength(0);
+      }
     });
   });
 
   describe("parsePrismaSchema", () => {
-    it("extracts models and enums", () => {
+    it("extracts models and fields", () => {
       const raw = `model User {
-  id Int
-  name String
-}
-
-enum Role {
-  ADMIN
-  USER
-}`;
+        id    Int    @id @default(autoincrement())
+        email String @unique
+        name  String?
+      }`;
       const result = runInputStage(makeNode("prisma"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.type).toBe("prisma");
-      expect(parsed.models).toHaveLength(1);
-      expect(parsed.models[0].name).toBe("User");
-      expect(parsed.enums).toContain("Role");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("prisma");
+      if (result.value.kind === "prisma") {
+        expect(result.value.models).toHaveLength(1);
+        expect(result.value.models[0].name).toBe("User");
+        expect(result.value.models[0].fields).toHaveLength(3);
+      }
     });
 
-    it("skips // comments and @@ attributes", () => {
+    it("handles nullable and array fields", () => {
       const raw = `model Post {
-  id Int
-  title String
-  // this is a comment
-  @@index([title])
-}`;
+        id       Int     @id
+        title    String
+        tags     String[]
+        author   User?
+      }`;
       const result = runInputStage(makeNode("prisma"), raw);
-      const parsed = JSON.parse(result);
 
-      const fields = parsed.models[0].fields;
-      expect(fields).toEqual(["id Int", "title String"]);
-      expect(fields.some((f: string) => f.includes("@@"))).toBe(false);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "prisma") {
+        const fields = result.value.models[0].fields;
+        expect(fields[0].isId).toBe(true);
+        expect(fields[0].nullable).toBe(false);
+        expect(fields[2].isArray).toBe(true);
+        expect(fields[3].nullable).toBe(true);
+      }
     });
-  });
 
-  describe("parseGraphQLSchema", () => {
-    it("extracts object types and enums", () => {
-      const raw = `type User {
-  id: ID!
-  name: String!
-}
+    it("extracts enums", () => {
+      const raw = `model User {
+        role Role
+      }
 
-enum Status {
-  ACTIVE
-  INACTIVE
-}`;
-      const result = runInputStage(makeNode("graphql"), raw);
-      const parsed = JSON.parse(result);
+      enum Role {
+        ADMIN
+        USER
+      }`;
+      const result = runInputStage(makeNode("prisma"), raw);
 
-      expect(parsed.type).toBe("graphql");
-      expect(parsed.types).toHaveLength(2);
-      expect(parsed.types[0].kind).toBe("object");
-      expect(parsed.types[1].kind).toBe("enum");
-    });
-  });
-
-  describe("parseOpenAPI", () => {
-    it("extracts path keys and schema count", () => {
-      const raw = JSON.stringify({
-        paths: { "/users": {}, "/posts": {} },
-        schema: { User: {}, Post: {}, Comment: {} },
-      });
-      const result = runInputStage(makeNode("openapi"), raw);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.type).toBe("openapi");
-      expect(parsed.paths).toHaveLength(2);
-      expect(parsed.schemaCount).toBe(3);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "prisma") {
+        expect(result.value.enums).toContain("Role");
+      }
     });
   });
 
   describe("parseJSONSchema", () => {
-    it("extracts title and definitions", () => {
+    it("parses properties and required fields", () => {
       const raw = JSON.stringify({
         title: "User",
-        definitions: ["Profile", "Settings"],
+        type: "object",
+        required: ["id", "email"],
+        properties: {
+          id: { type: "integer" },
+          email: { type: "string" },
+          name: { type: "string" },
+        },
       });
       const result = runInputStage(makeNode("json-schema"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.type).toBe("json-schema");
-      expect(parsed.title).toBe("User");
-      expect(parsed.definitions).toEqual(["Profile", "Settings"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("json-schema");
+      if (result.value.kind === "json-schema") {
+        expect(result.value.schema.title).toBe("User");
+        expect(result.value.schema.properties).toHaveLength(3);
+        expect(result.value.schema.required).toEqual(["id", "email"]);
+      }
+    });
+
+    it("handles array types", () => {
+      const raw = JSON.stringify({
+        title: "Tags",
+        type: "object",
+        properties: {
+          items: { type: "array", items: { type: "string" } },
+        },
+      });
+      const result = runInputStage(makeNode("json-schema"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "json-schema") {
+        expect(result.value.schema.properties[0].isArray).toBe(true);
+      }
+    });
+
+    it("returns error on invalid JSON", () => {
+      const result = runInputStage(makeNode("json-schema"), "not valid json");
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error._tag).toBe("ParseError");
+      }
+    });
+  });
+
+  describe("parseOpenAPISpec", () => {
+    it("extracts paths and operations", () => {
+      const raw = JSON.stringify({
+        openapi: "3.0.0",
+        paths: {
+          "/users": {
+            get: { operationId: "listUsers" },
+            post: { operationId: "createUser" },
+          },
+        },
+      });
+      const result = runInputStage(makeNode("openapi"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("openapi");
+      if (result.value.kind === "openapi") {
+        expect(result.value.paths).toHaveLength(1);
+        expect(result.value.paths[0].path).toBe("/users");
+        expect(result.value.paths[0].methods).toHaveLength(2);
+      }
+    });
+
+    it("returns error on invalid JSON", () => {
+      const result = runInputStage(makeNode("openapi"), "{ invalid }");
+
+      expect(result.ok).toBe(false);
+    });
+  });
+
+  describe("parseGraphQLSchema", () => {
+    it("extracts types and fields", () => {
+      const raw = `type User {
+        id: ID!
+        email: String!
+        name: String
+      }`;
+      const result = runInputStage(makeNode("graphql"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("graphql");
+      if (result.value.kind === "graphql") {
+        expect(result.value.types).toHaveLength(1);
+        expect(result.value.types[0].name).toBe("User");
+        expect(result.value.types[0].fields).toHaveLength(3);
+      }
+    });
+
+    it("extracts enums", () => {
+      const raw = `enum Role {
+        ADMIN
+        USER
+      }`;
+      const result = runInputStage(makeNode("graphql"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "graphql") {
+        expect(result.value.types[0].kind).toBe("enum");
+        expect(result.value.types[0].fields).toHaveLength(2);
+      }
+    });
+
+    it("marks required fields", () => {
+      const raw = `type T { id: ID! name: String }`;
+      const result = runInputStage(makeNode("graphql"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "graphql") {
+        expect(result.value.types[0].fields[0].required).toBe(true);
+        expect(result.value.types[0].fields[1].required).toBe(false);
+      }
     });
   });
 
   describe("parseTypeScriptTypes", () => {
-    it("extracts interfaces and type aliases", () => {
-      const raw = `interface User { id: number; }
-type ID = string;`;
+    it("extracts interfaces", () => {
+      const raw = `interface User {
+        id: number;
+        name: string;
+      }`;
       const result = runInputStage(makeNode("typescript"), raw);
-      const parsed = JSON.parse(result);
 
-      expect(parsed.type).toBe("typescript");
-      expect(parsed.interfaces).toHaveLength(1);
-      expect(parsed.interfaces[0].name).toBe("User");
-      expect(parsed.types).toHaveLength(1);
-      expect(parsed.types[0].name).toBe("ID");
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.kind).toBe("typescript");
+      if (result.value.kind === "typescript") {
+        expect(result.value.interfaces).toHaveLength(1);
+        expect(result.value.interfaces[0].name).toBe("User");
+      }
     });
-  });
 
-  it("passes through input for unknown operation", () => {
-    const raw = "raw input data";
-    const result = runInputStage(makeNode("unknown-op"), raw);
-    expect(result).toBe(raw);
+    it("extracts type aliases", () => {
+      const raw = `type ID = string;`;
+      const result = runInputStage(makeNode("typescript"), raw);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      if (result.value.kind === "typescript") {
+        expect(result.value.types).toHaveLength(1);
+        expect(result.value.types[0].name).toBe("ID");
+      }
+    });
   });
 });
