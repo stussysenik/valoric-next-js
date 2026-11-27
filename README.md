@@ -1,42 +1,32 @@
-# Valoric
+# valoric-next-js
 
-<!-- Replace OWNER/REPO with your GitHub org/repo -->
+Next.js 16 serves a one-page SQL-to-TypeScript compiler with a free tier and Stripe Pro.
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+**Reviewed 2026-11-27** · 2026-08-16 → 2026-08-20 · 7 commits
 
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+- **What it is** — App Router UI, domain model, compiler engine, Vitest suite, and semantic release
+- **Focus** — Turns a schema into typed output without a sign-in wall
+- **Learning outcome** — Paste SQL, inspect generated TypeScript, and export a download
+- **Innovation** — The free path stays stateless while Stripe gates the Pro tier
+- **Build** — 4 days, 7 commits
 
-## Getting Started
+## Screenshots / evidence
 
-First, run the development server:
+No captured visual surface — no UI capture is committed; `public/` holds only default Next.js SVG icons
+
+## Run
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run build
+npm run start
+npm run lint
+npm run typecheck
+npm run test
+npm run test:ci
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Details
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Zustand, XState, Effect, and dnd-kit underpin the editor; Husky and commitlint gate commits
+- The README is still the untouched create-next-app template, replaced here by the actual product scope
